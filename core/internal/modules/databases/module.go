@@ -1,0 +1,159 @@
+// Package databases exposes reusable database connections as a core module.
+package databases
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+
+	"jarvis.local/core/internal/fail"
+	"jarvis.local/core/internal/module"
+)
+
+// ID is the module identifier used as the URL prefix.
+const ID = "databases"
+
+var _ module.Module = (*Module)(nil)
+
+// Module keeps only the host: a restore can reopen the shared database, so a
+// *sql.DB handle must never be cached here.
+type Module struct {
+	host module.Host
+}
+
+// New builds the module. Tables are created by Start.
+func New() *Module { return &Module{} }
+
+func (m *Module) ID() string { return ID }
+
+func (m *Module) Start(ctx context.Context, host module.Host) error {
+	m.host = host
+	db := host.DB()
+	if _, err := db.ExecContext(ctx, schemaConnections); err != nil {
+		return fmt.Errorf("création des connexions databases: %w", err)
+	}
+	if _, err := db.ExecContext(ctx, schemaProjectConnections); err != nil {
+		return fmt.Errorf("création des liaisons databases: %w", err)
+	}
+	return nil
+}
+
+// Stop will clean up abandoned import uploads in a later task.
+func (m *Module) Stop(context.Context) error { return nil }
+
+// Mount registers the connection routes under /api/modules/databases/. The
+// core wraps the whole sub-mux with its Bearer token check.
+func (m *Module) Mount(mux *http.ServeMux) {
+	mux.HandleFunc("GET /connections", m.handleListConnections)
+	mux.HandleFunc("POST /connections", m.handleCreateConnection)
+	mux.HandleFunc("GET /connections/{id}", m.handleGetConnection)
+	mux.HandleFunc("PATCH /connections/{id}", m.handleUpdateConnection)
+	mux.HandleFunc("DELETE /connections/{id}", m.handleDeleteConnection)
+	mux.HandleFunc("POST /connections/{id}/projects/{projectId}", m.handleLinkProject)
+	mux.HandleFunc("DELETE /connections/{id}/projects/{projectId}", m.handleUnlinkProject)
+}
+
+func (m *Module) handleListConnections(w http.ResponseWriter, r *http.Request) {
+	connections, err := listConnections(r.Context(), m.host, r.URL.Query().Get("projectId"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, connections)
+}
+
+func (m *Module) handleCreateConnection(w http.ResponseWriter, r *http.Request) {
+	var in ConnectionInput
+	if err := decode(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	c, err := createConnection(r.Context(), m.host, in)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, c)
+}
+
+func (m *Module) handleGetConnection(w http.ResponseWriter, r *http.Request) {
+	c, err := getConnection(r.Context(), m.host, r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, c)
+}
+
+func (m *Module) handleUpdateConnection(w http.ResponseWriter, r *http.Request) {
+	var in ConnectionInput
+	if err := decode(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	c, err := updateConnection(r.Context(), m.host, r.PathValue("id"), in)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, c)
+}
+
+func (m *Module) handleDeleteConnection(w http.ResponseWriter, r *http.Request) {
+	if err := deleteConnection(r.Context(), m.host, r.PathValue("id")); err != nil {
+		writeErr(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (m *Module) handleLinkProject(w http.ResponseWriter, r *http.Request) {
+	if err := linkProject(r.Context(), m.host, r.PathValue("id"), r.PathValue("projectId")); err != nil {
+		writeErr(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (m *Module) handleUnlinkProject(w http.ResponseWriter, r *http.Request) {
+	if err := unlinkProject(r.Context(), m.host, r.PathValue("id"), r.PathValue("projectId")); err != nil {
+		writeErr(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// writeErr returns only the operator-safe message of a fail.Error.
+func writeErr(w http.ResponseWriter, err error) {
+	if fe, ok := fail.As(err); ok {
+		writeJSON(w, fe.Status, errBody(fe.Code, fe.Message))
+		return
+	}
+	writeJSON(w, http.StatusInternalServerError, errBody("internal", "Erreur interne."))
+}
+
+func decode(r *http.Request, dst any) error {
+	dec := json.NewDecoder(r.Body)
+	if err := dec.Decode(dst); err != nil {
+		var max *http.MaxBytesError
+		if errors.As(err, &max) {
+			return fail.New(http.StatusRequestEntityTooLarge, "body_too_large", "Corps de requête trop volumineux.")
+		}
+		return fail.New(http.StatusBadRequest, "bad_json", "Corps de requête invalide.")
+	}
+	return nil
+}
+
+func errBody(code, message string) map[string]string {
+	return map[string]string{"code": code, "message": message}
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(v)
+}
