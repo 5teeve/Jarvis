@@ -51,6 +51,7 @@ type Project struct {
 	Command   string            `json:"command"`
 	Env       map[string]string `json:"env"`
 	Port      int               `json:"port"`
+	Domain    string            `json:"domain"`
 	CreatedAt time.Time         `json:"createdAt"`
 	UpdatedAt time.Time         `json:"updatedAt"`
 }
@@ -73,6 +74,7 @@ type CreateRequest struct {
 	Command *string           `json:"command"`
 	Env     map[string]string `json:"env"`
 	Port    *int              `json:"port"`
+	Domain  *string           `json:"domain"`
 }
 
 // UpdateRequest is the body of PATCH /api/projects/{id}. Absent fields stay.
@@ -83,6 +85,7 @@ type UpdateRequest struct {
 	Command *string            `json:"command"`
 	Env     *map[string]string `json:"env"`
 	Port    *int               `json:"port"`
+	Domain  *string            `json:"domain"`
 }
 
 // Suggestion is what the folder implies when the operator only gives a path.

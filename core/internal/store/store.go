@@ -102,7 +102,38 @@ func (s *Store) migrate() error {
 	if err != nil {
 		return fmt.Errorf("migration: %w", err)
 	}
+	if err := s.ensureColumn("projects", "domain", "ALTER TABLE projects ADD COLUMN domain TEXT NOT NULL DEFAULT ''"); err != nil {
+		return fmt.Errorf("migration domaine: %w", err)
+	}
+	if _, err := s.db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS projects_domain ON projects(domain) WHERE domain <> ''`); err != nil {
+		return fmt.Errorf("index domaine: %w", err)
+	}
 	_, err = s.db.Exec(`PRAGMA user_version = 1`)
+	return err
+}
+
+func (s *Store) ensureColumn(table, column, alter string) error {
+	rows, err := s.db.Query(`PRAGMA table_info(` + table + `)`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, typ string
+		var notNull, pk int
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &typ, &notNull, &dflt, &pk); err != nil {
+			return err
+		}
+		if name == column {
+			return nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	_, err = s.db.Exec(alter)
 	return err
 }
 
@@ -115,6 +146,7 @@ CREATE TABLE IF NOT EXISTS projects (
 	command TEXT NOT NULL,
 	env_json TEXT NOT NULL,
 	port INTEGER NOT NULL UNIQUE,
+	domain TEXT NOT NULL DEFAULT '',
 	created_at TEXT NOT NULL,
 	updated_at TEXT NOT NULL
 );
@@ -154,9 +186,9 @@ func (s *Store) Insert(p project.Project) (project.Project, error) {
 		return project.Project{}, err
 	}
 	_, err = s.db.Exec(
-		`INSERT INTO projects (id, name, dir, type, command, env_json, port, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		p.ID, p.Name, p.Dir, string(p.Type), p.Command, string(envJSON), p.Port,
+		`INSERT INTO projects (id, name, dir, type, command, env_json, port, domain, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		p.ID, p.Name, p.Dir, string(p.Type), p.Command, string(envJSON), p.Port, p.Domain,
 		formatTime(p.CreatedAt), formatTime(p.UpdatedAt),
 	)
 	if err != nil {
@@ -178,8 +210,8 @@ func (s *Store) Save(p project.Project) error {
 	}
 	p.UpdatedAt = time.Now().UTC()
 	res, err := s.db.Exec(
-		`UPDATE projects SET name = ?, dir = ?, type = ?, command = ?, env_json = ?, port = ?, updated_at = ? WHERE id = ?`,
-		p.Name, p.Dir, string(p.Type), p.Command, string(envJSON), p.Port, formatTime(p.UpdatedAt), p.ID,
+		`UPDATE projects SET name = ?, dir = ?, type = ?, command = ?, env_json = ?, port = ?, domain = ?, updated_at = ? WHERE id = ?`,
+		p.Name, p.Dir, string(p.Type), p.Command, string(envJSON), p.Port, p.Domain, formatTime(p.UpdatedAt), p.ID,
 	)
 	if err != nil {
 		return mapWriteErr(err)
@@ -267,6 +299,15 @@ func (s *Store) NameExists(name, exceptID string) (bool, error) {
 	defer s.mu.Unlock()
 	var n int
 	err := s.db.QueryRow(`SELECT COUNT(*) FROM projects WHERE name = ? AND id <> ?`, name, exceptID).Scan(&n)
+	return n > 0, err
+}
+
+// DomainExists reports whether another project already uses domain.
+func (s *Store) DomainExists(domain, exceptID string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM projects WHERE domain = ? AND id <> ?`, domain, exceptID).Scan(&n)
 	return n > 0, err
 }
 
@@ -416,7 +457,7 @@ func (s *Store) Swap(src string) error {
 	return nil
 }
 
-const projectCols = `id, name, dir, type, command, env_json, port, created_at, updated_at`
+const projectCols = `id, name, dir, type, command, env_json, port, domain, created_at, updated_at`
 
 type scanner interface {
 	Scan(dest ...any) error
@@ -425,7 +466,7 @@ type scanner interface {
 func scanProject(sc scanner) (project.Project, error) {
 	var p project.Project
 	var typ, envJSON, created, updated string
-	if err := sc.Scan(&p.ID, &p.Name, &p.Dir, &typ, &p.Command, &envJSON, &p.Port, &created, &updated); err != nil {
+	if err := sc.Scan(&p.ID, &p.Name, &p.Dir, &typ, &p.Command, &envJSON, &p.Port, &p.Domain, &created, &updated); err != nil {
 		return project.Project{}, err
 	}
 	p.Type = project.Type(typ)
