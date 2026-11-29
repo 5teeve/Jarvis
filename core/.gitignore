@@ -1,0 +1,10 @@
+/bin/
+/jarvis-data/
+*.db
+*.db-wal
+*.db-shm
+*.log
+export.tmp
+import.tmp
+/internal/web/dist/index.html
+/internal/web/dist/assets/
