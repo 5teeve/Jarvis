@@ -13,6 +13,7 @@
   --text-primary: #171717;
   --text-muted: #525252;
   --text-on-primary: #ffffff;
+  --overlay: rgb(0 0 0 / 60%);
   --motion-action: 120ms;
 }
 
@@ -25,6 +26,7 @@
     --text-primary: #fafafa;
     --text-muted: #a3a3a3;
     --text-on-primary: #0a0a0a;
+    --overlay: rgb(0 0 0 / 60%);
   }
 }
 
@@ -35,6 +37,7 @@
   --color-text-primary: var(--text-primary);
   --color-text-muted: var(--text-muted);
   --color-text-on-primary: var(--text-on-primary);
+  --color-overlay: var(--overlay);
 
   --font-sans: 'IBM Plex Sans', ui-sans-serif, system-ui, sans-serif;
   --font-mono: 'IBM Plex Mono', ui-monospace, monospace;

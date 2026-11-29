@@ -20,7 +20,7 @@ export default function Settings({ onNavigate }: SettingsProps) {
       link.href = url;
       link.download = 'jarvis-local-ca.crt';
       link.click();
-      URL.revokeObjectURL(url);
+      setTimeout(() => URL.revokeObjectURL(url), 0);
     } catch (cause: unknown) {
       toast(errorMessage(cause), 'error');
     }

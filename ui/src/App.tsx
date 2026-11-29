@@ -26,11 +26,15 @@ function parseRoute(hash: string): Route {
   if (path === '/settings') return { name: 'settings' };
   const projectMatch = /^\/p\/([^/]+)(?:\/([^/]+))?$/.exec(path);
   if (projectMatch?.[1]) {
-    return {
-      name: 'project',
-      id: decodeURIComponent(projectMatch[1]),
-      tab: projectMatch[2] ? decodeURIComponent(projectMatch[2]) : undefined,
-    };
+    try {
+      return {
+        name: 'project',
+        id: decodeURIComponent(projectMatch[1]),
+        tab: projectMatch[2] ? decodeURIComponent(projectMatch[2]) : undefined,
+      };
+    } catch {
+      return { name: 'home' };
+    }
   }
   return { name: 'home' };
 }

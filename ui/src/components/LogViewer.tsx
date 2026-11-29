@@ -35,19 +35,30 @@ export default function LogViewer({ projectId }: { projectId: string }) {
       return [...bySeq.values()].sort((a, b) => a.seq - b.seq).slice(-MAX_LINES);
     };
 
+    const retainSeen = (retained: LogLine[]): void => {
+      seen.current = new Set(retained.map((line) => line.seq));
+    };
+
     const unsubscribe = subscribeLogs(projectId, (line) => {
       if (seen.current.has(line.seq)) return;
       seen.current.add(line.seq);
       liveBuffer.push(line);
-      setLines((current) => mergeLines(current, [line]));
+      if (liveBuffer.length > MAX_LINES) liveBuffer.splice(0, liveBuffer.length - MAX_LINES);
+      setLines((current) => {
+        const merged = mergeLines(current, [line]);
+        retainSeen(merged);
+        return merged;
+      });
     });
 
     void api
       .logs(projectId, { limit: MAX_LINES })
       .then((history) => {
         if (!active) return;
-        history.forEach((line) => seen.current.add(line.seq));
-        setLines(mergeLines(history, liveBuffer));
+        const merged = mergeLines(history, liveBuffer);
+        retainSeen(merged);
+        liveBuffer.length = 0;
+        setLines(merged);
       })
       .catch((cause: unknown) => {
         if (!active) return;
