@@ -61,12 +61,18 @@ export default function App() {
 
   return (
     <div className="min-h-screen">
-      <a
-        href="#main-content"
+      <button
+        type="button"
         className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-control focus:border focus:border-border focus:bg-bg-base focus:px-3 focus:py-2"
+        onClick={() => {
+          const main = document.getElementById('main-content');
+          if (main instanceof HTMLElement) {
+            main.focus();
+          }
+        }}
       >
         Aller au contenu
-      </a>
+      </button>
       <header className="flex flex-wrap items-center justify-between gap-4 border-b border-border bg-bg-surface px-4 py-3">
         <div className="flex flex-wrap items-center gap-4">
           <a href="#/" className="flex items-baseline gap-2 hover:underline">
@@ -99,7 +105,7 @@ export default function App() {
           </Button>
         </div>
       </header>
-      <main id="main-content" className="mx-auto max-w-5xl px-4 py-8">
+      <main id="main-content" tabIndex={-1} className="mx-auto max-w-5xl px-4 py-8">
         {route.name === 'home' && <Home onNavigate={navigate} />}
         {route.name === 'settings' && <Settings onNavigate={navigate} />}
         {route.name === 'project' && (

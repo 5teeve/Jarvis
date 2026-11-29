@@ -20,17 +20,34 @@ export default function LogViewer({ projectId }: { projectId: string }) {
   useEffect(() => {
     let active = true;
     seen.current = new Set<number>();
+    const liveBuffer: LogLine[] = [];
     setLines([]);
     setError(undefined);
     setLoading(true);
+
+    const mergeLines = (...groups: LogLine[][]): LogLine[] => {
+      const bySeq = new Map<number, LogLine>();
+      for (const group of groups) {
+        for (const line of group) {
+          bySeq.set(line.seq, line);
+        }
+      }
+      return [...bySeq.values()].sort((a, b) => a.seq - b.seq).slice(-MAX_LINES);
+    };
+
+    const unsubscribe = subscribeLogs(projectId, (line) => {
+      if (seen.current.has(line.seq)) return;
+      seen.current.add(line.seq);
+      liveBuffer.push(line);
+      setLines((current) => mergeLines(current, [line]));
+    });
 
     void api
       .logs(projectId, { limit: MAX_LINES })
       .then((history) => {
         if (!active) return;
-        const ordered = [...history].sort((a, b) => a.seq - b.seq).slice(-MAX_LINES);
-        ordered.forEach((line) => seen.current.add(line.seq));
-        setLines(ordered);
+        history.forEach((line) => seen.current.add(line.seq));
+        setLines(mergeLines(history, liveBuffer));
       })
       .catch((cause: unknown) => {
         if (!active) return;
@@ -41,12 +58,6 @@ export default function LogViewer({ projectId }: { projectId: string }) {
       .finally(() => {
         if (active) setLoading(false);
       });
-
-    const unsubscribe = subscribeLogs(projectId, (line) => {
-      if (seen.current.has(line.seq)) return;
-      seen.current.add(line.seq);
-      setLines((current) => [...current, line].sort((a, b) => a.seq - b.seq).slice(-MAX_LINES));
-    });
 
     return () => {
       active = false;
