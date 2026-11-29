@@ -1,0 +1,599 @@
+// Package core wires storage, process supervision and the HTTP API.
+package core
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"jarvis.local/core/internal/api"
+	"jarvis.local/core/internal/config"
+	"jarvis.local/core/internal/event"
+	"jarvis.local/core/internal/fail"
+	"jarvis.local/core/internal/module"
+	"jarvis.local/core/internal/proc"
+	"jarvis.local/core/internal/project"
+	"jarvis.local/core/internal/store"
+	"jarvis.local/core/internal/token"
+	"jarvis.local/core/internal/version"
+)
+
+// App is the running core.
+type App struct {
+	cfg     config.Config
+	log     *slog.Logger
+	store   *store.Store
+	bus     *event.Bus
+	sup     *proc.Supervisor
+	token   string
+	modules []module.Module
+	mu      sync.Mutex
+}
+
+// Open prepares the data directory, adopts leftover processes and starts modules.
+func Open(cfg config.Config, log *slog.Logger, modules []module.Module) (*App, error) {
+	if log == nil {
+		log = slog.New(slog.NewTextHandler(os.Stderr, nil))
+	}
+	abs, err := filepath.Abs(cfg.DataDir)
+	if err != nil {
+		return nil, err
+	}
+	cfg.DataDir = abs
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Join(cfg.DataDir, "logs"), 0o700); err != nil {
+		return nil, err
+	}
+	tok, err := token.LoadOrCreate(filepath.Join(cfg.DataDir, "token"))
+	if err != nil {
+		return nil, err
+	}
+	st, err := store.Open(filepath.Join(cfg.DataDir, "jarvis.db"))
+	if err != nil {
+		return nil, err
+	}
+	_ = os.Chmod(filepath.Join(cfg.DataDir, "jarvis.db"), 0o600)
+	bus := event.NewBus()
+	sup := proc.NewSupervisor(cfg.DataDir, cfg.StopGrace, st, bus, log)
+	if err := sup.Reconcile(); err != nil {
+		_ = st.Close()
+		return nil, err
+	}
+	seen := map[string]struct{}{}
+	for _, m := range modules {
+		if m == nil || !module.ValidID(m.ID()) {
+			_ = st.Close()
+			return nil, fmt.Errorf("identifiant de module invalide")
+		}
+		if _, ok := seen[m.ID()]; ok {
+			_ = st.Close()
+			return nil, fmt.Errorf("module %s enregistré deux fois", m.ID())
+		}
+		seen[m.ID()] = struct{}{}
+	}
+	app := &App{
+		cfg:     cfg,
+		log:     log,
+		store:   st,
+		bus:     bus,
+		sup:     sup,
+		token:   tok,
+		modules: modules,
+	}
+	var started []module.Module
+	for _, m := range modules {
+		if err := m.Start(context.Background(), app); err != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			for i := len(started) - 1; i >= 0; i-- {
+				_ = started[i].Stop(ctx)
+			}
+			cancel()
+			_ = sup.Shutdown(context.Background())
+			_ = st.Close()
+			return nil, err
+		}
+		started = append(started, m)
+	}
+	return app, nil
+}
+
+// Token is the local API bearer token.
+func (a *App) Token() string { return a.token }
+
+// DataDir implements module.Host.
+func (a *App) DataDir() string { return a.cfg.DataDir }
+
+// Logger implements module.Host.
+func (a *App) Logger() *slog.Logger { return a.log }
+
+// DB implements module.Host.
+func (a *App) DB() *sql.DB { return a.store.DB() }
+
+// Handler is the HTTP API.
+func (a *App) Handler() http.Handler {
+	return api.New(api.Deps{
+		Svc:     a,
+		Token:   a.token,
+		Log:     a.log,
+		Modules: a.modules,
+		Version: version.Version,
+	})
+}
+
+// Run listens until ctx is cancelled, then stops projects and the database.
+func (a *App) Run(ctx context.Context) error {
+	ln, err := net.Listen("tcp", a.cfg.Listen)
+	if err != nil {
+		return err
+	}
+	srv := &http.Server{
+		Handler:           a.Handler(),
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+	errCh := make(chan error, 1)
+	go func() { errCh <- srv.Serve(ln) }()
+	select {
+	case err := <-errCh:
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return err
+	case <-ctx.Done():
+		shCtx, cancel := context.WithTimeout(context.Background(), a.cfg.StopGrace+3*time.Second)
+		defer cancel()
+		if err := a.sup.Shutdown(shCtx); err != nil {
+			a.log.Error("arrêt des projets", "err", err)
+		}
+		if err := srv.Shutdown(shCtx); err != nil {
+			a.log.Error("arrêt http", "err", err)
+		}
+		for i := len(a.modules) - 1; i >= 0; i-- {
+			if err := a.modules[i].Stop(shCtx); err != nil {
+				a.log.Error("arrêt module", "id", a.modules[i].ID(), "err", err)
+			}
+		}
+		return a.store.Close()
+	}
+}
+
+// Close stops projects, modules and the database. Used by tests and embedding.
+func (a *App) Close() error {
+	ctx, cancel := context.WithTimeout(context.Background(), a.cfg.StopGrace+3*time.Second)
+	defer cancel()
+	err := a.sup.Shutdown(ctx)
+	for i := len(a.modules) - 1; i >= 0; i-- {
+		if stopErr := a.modules[i].Stop(ctx); stopErr != nil && err == nil {
+			err = stopErr
+		}
+	}
+	if closeErr := a.store.Close(); closeErr != nil && err == nil {
+		err = closeErr
+	}
+	return err
+}
+
+// List implements api.Service.
+func (a *App) List(ctx context.Context) ([]project.View, error) {
+	items, err := a.store.List()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]project.View, 0, len(items))
+	for _, p := range items {
+		out = append(out, a.sup.View(p))
+	}
+	return out, nil
+}
+
+// Get implements api.Service.
+func (a *App) Get(ctx context.Context, id string) (project.View, error) {
+	if err := checkID(id); err != nil {
+		return project.View{}, err
+	}
+	p, err := a.store.Get(id)
+	if err != nil {
+		return project.View{}, err
+	}
+	return a.sup.View(p), nil
+}
+
+// Create implements api.Service.
+func (a *App) Create(ctx context.Context, req project.CreateRequest) (project.View, error) {
+	dir, err := cleanDir(req.Dir)
+	if err != nil {
+		return project.View{}, err
+	}
+	sug := project.Infer(dir)
+	name := sug.Name
+	if req.Name != nil {
+		name = strings.TrimSpace(*req.Name)
+	}
+	if err := project.ValidateName(name); err != nil {
+		return project.View{}, err
+	}
+	typ := sug.Type
+	if req.Type != nil {
+		typ = project.Type(strings.TrimSpace(*req.Type))
+		if !project.ValidType(typ) {
+			return project.View{}, fail.New(httpStatusBadRequest, "type_invalid", "Type de projet inconnu.")
+		}
+	}
+	command := sug.Command
+	if req.Type != nil && typ != sug.Type && req.Command == nil {
+		command = ""
+	}
+	if req.Command != nil {
+		command = *req.Command
+	}
+	if err := project.ValidateCommand(command); err != nil {
+		return project.View{}, err
+	}
+	env := req.Env
+	if env == nil {
+		env = map[string]string{}
+	}
+	if err := project.ValidateEnv(env); err != nil {
+		return project.View{}, err
+	}
+
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if taken, err := a.store.NameExists(name, ""); err != nil {
+		return project.View{}, err
+	} else if taken {
+		return project.View{}, fail.New(httpStatusConflict, "name_taken", "Le nom est déjà utilisé.")
+	}
+	port, err := a.pickPort(req.Port)
+	if err != nil {
+		return project.View{}, err
+	}
+	p, err := a.store.Insert(project.Project{
+		Name:    name,
+		Dir:     dir,
+		Type:    typ,
+		Command: command,
+		Env:     env,
+		Port:    port,
+	})
+	if err != nil {
+		return project.View{}, err
+	}
+	return a.sup.View(p), nil
+}
+
+// Update implements api.Service.
+func (a *App) Update(ctx context.Context, id string, req project.UpdateRequest) (project.View, error) {
+	if err := checkID(id); err != nil {
+		return project.View{}, err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	p, err := a.store.Get(id)
+	if err != nil {
+		return project.View{}, err
+	}
+	structural := req.Dir != nil || req.Command != nil || req.Env != nil || req.Port != nil
+	if structural && a.sup.IsActive(id) {
+		return project.View{}, fail.New(httpStatusConflict, "running", "Arrêtez le projet avant de modifier son dossier, sa commande, ses variables ou son port.")
+	}
+	if req.Name != nil {
+		name := strings.TrimSpace(*req.Name)
+		if err := project.ValidateName(name); err != nil {
+			return project.View{}, err
+		}
+		if name != p.Name {
+			taken, err := a.store.NameExists(name, id)
+			if err != nil {
+				return project.View{}, err
+			}
+			if taken {
+				return project.View{}, fail.New(httpStatusConflict, "name_taken", "Le nom est déjà utilisé.")
+			}
+			p.Name = name
+		}
+	}
+	if req.Type != nil {
+		typ := project.Type(strings.TrimSpace(*req.Type))
+		if !project.ValidType(typ) {
+			return project.View{}, fail.New(httpStatusBadRequest, "type_invalid", "Type de projet inconnu.")
+		}
+		p.Type = typ
+	}
+	if req.Dir != nil {
+		dir, err := cleanDir(*req.Dir)
+		if err != nil {
+			return project.View{}, err
+		}
+		p.Dir = dir
+	}
+	if req.Command != nil {
+		if err := project.ValidateCommand(*req.Command); err != nil {
+			return project.View{}, err
+		}
+		p.Command = *req.Command
+	}
+	if req.Env != nil {
+		env := *req.Env
+		if env == nil {
+			env = map[string]string{}
+		}
+		if err := project.ValidateEnv(env); err != nil {
+			return project.View{}, err
+		}
+		p.Env = env
+	}
+	if req.Port != nil && *req.Port != p.Port {
+		port := *req.Port
+		if port < a.cfg.PortMin || port > a.cfg.PortMax {
+			return project.View{}, fail.New(httpStatusBadRequest, "port_out_of_range", "Le port est hors de la plage autorisée.")
+		}
+		used, err := a.store.UsedPorts()
+		if err != nil {
+			return project.View{}, err
+		}
+		if _, ok := used[port]; ok {
+			return project.View{}, fail.New(httpStatusConflict, "port_in_use", fmt.Sprintf("Le port %d est déjà attribué à un autre projet.", port))
+		}
+		if !proc.PortFree(port) {
+			return project.View{}, fail.New(httpStatusConflict, "port_in_use", fmt.Sprintf("Le port %d est déjà utilisé.", port))
+		}
+		p.Port = port
+	}
+	if err := a.store.Save(p); err != nil {
+		return project.View{}, err
+	}
+	saved, err := a.store.Get(id)
+	if err != nil {
+		return project.View{}, err
+	}
+	return a.sup.View(saved), nil
+}
+
+// Delete implements api.Service.
+func (a *App) Delete(ctx context.Context, id string) error {
+	if err := checkID(id); err != nil {
+		return err
+	}
+	if _, err := a.store.Get(id); err != nil {
+		return err
+	}
+	if a.sup.IsActive(id) {
+		return fail.New(httpStatusConflict, "running", "Arrêtez le projet avant de le supprimer.")
+	}
+	if err := a.store.Delete(id); err != nil {
+		return err
+	}
+	a.sup.Forget(id)
+	_ = os.Remove(filepath.Join(a.cfg.DataDir, "logs", id+".log"))
+	_ = os.Remove(filepath.Join(a.cfg.DataDir, "logs", id+".log.1"))
+	return nil
+}
+
+// Start implements api.Service.
+func (a *App) Start(ctx context.Context, id string) (project.View, error) {
+	p, err := a.must(id)
+	if err != nil {
+		return project.View{}, err
+	}
+	if err := a.sup.Start(ctx, p); err != nil {
+		return project.View{}, err
+	}
+	return a.sup.View(p), nil
+}
+
+// Stop implements api.Service.
+func (a *App) Stop(ctx context.Context, id string) (project.View, error) {
+	p, err := a.must(id)
+	if err != nil {
+		return project.View{}, err
+	}
+	stopCtx, cancel := context.WithTimeout(context.Background(), a.cfg.StopGrace+3*time.Second)
+	defer cancel()
+	if err := a.sup.Stop(stopCtx, id); err != nil {
+		return project.View{}, err
+	}
+	return a.sup.View(p), nil
+}
+
+// Restart implements api.Service.
+func (a *App) Restart(ctx context.Context, id string) (project.View, error) {
+	p, err := a.must(id)
+	if err != nil {
+		return project.View{}, err
+	}
+	stopCtx, cancel := context.WithTimeout(context.Background(), a.cfg.StopGrace+3*time.Second)
+	defer cancel()
+	if err := a.sup.Restart(stopCtx, p); err != nil {
+		return project.View{}, err
+	}
+	fresh, err := a.store.Get(id)
+	if err != nil {
+		return project.View{}, err
+	}
+	return a.sup.View(fresh), nil
+}
+
+// Logs implements api.Service.
+func (a *App) Logs(ctx context.Context, id string, after *int64, limit int) ([]event.LogLine, error) {
+	if _, err := a.must(id); err != nil {
+		return nil, err
+	}
+	return a.sup.Logs(id, after, limit), nil
+}
+
+// Sessions implements api.Service.
+func (a *App) Sessions(ctx context.Context, id string, limit int) ([]store.Session, error) {
+	if _, err := a.must(id); err != nil {
+		return nil, err
+	}
+	return a.store.ListSessions(id, limit)
+}
+
+// Events implements api.Service.
+func (a *App) Events() *event.Bus { return a.bus }
+
+// Export implements api.Service.
+func (a *App) Export(ctx context.Context) (io.ReadCloser, error) {
+	dest := filepath.Join(a.cfg.DataDir, "export.tmp")
+	if err := a.store.ExportTo(dest); err != nil {
+		return nil, fail.Wrap(httpStatusInternal, "export_failed", "Export impossible.", err)
+	}
+	f, err := os.Open(dest)
+	if err != nil {
+		return nil, fail.Wrap(httpStatusInternal, "export_failed", "Export impossible.", err)
+	}
+	return &removeOnClose{File: f, path: dest}, nil
+}
+
+// Import implements api.Service.
+func (a *App) Import(ctx context.Context, r io.Reader) error {
+	if a.sup.AnyRunning() {
+		return fail.New(httpStatusConflict, "projects_running", "Arrêtez les projets avant de restaurer une sauvegarde.")
+	}
+	dest := filepath.Join(a.cfg.DataDir, "import.tmp")
+	_ = os.Remove(dest)
+	f, err := os.OpenFile(dest, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return fail.Wrap(httpStatusInternal, "import_failed", "Restauration impossible.", err)
+	}
+	_, copyErr := io.Copy(f, r)
+	closeErr := f.Close()
+	if copyErr != nil || closeErr != nil {
+		_ = os.Remove(dest)
+		if copyErr != nil {
+			return fail.New(httpStatusBadRequest, "invalid_backup", "Le fichier n'est pas une sauvegarde Jarvis valide.")
+		}
+		return fail.Wrap(httpStatusInternal, "import_failed", "Restauration impossible.", closeErr)
+	}
+	if err := validateSnapshot(dest); err != nil {
+		_ = os.Remove(dest)
+		return fail.New(httpStatusBadRequest, "invalid_backup", "Le fichier n'est pas une sauvegarde Jarvis valide.")
+	}
+	if err := a.store.Swap(dest); err != nil {
+		return fail.Wrap(httpStatusInternal, "import_failed", "Restauration impossible.", err)
+	}
+	if err := a.store.CloseDangling("import"); err != nil {
+		return err
+	}
+	a.sup.ResetMemory()
+	return nil
+}
+
+func (a *App) must(id string) (project.Project, error) {
+	if err := checkID(id); err != nil {
+		return project.Project{}, err
+	}
+	return a.store.Get(id)
+}
+
+func (a *App) pickPort(explicit *int) (int, error) {
+	used, err := a.store.UsedPorts()
+	if err != nil {
+		return 0, err
+	}
+	if explicit != nil {
+		port := *explicit
+		if port < a.cfg.PortMin || port > a.cfg.PortMax {
+			return 0, fail.New(httpStatusBadRequest, "port_out_of_range", "Le port est hors de la plage autorisée.")
+		}
+		if _, ok := used[port]; ok {
+			return 0, fail.New(httpStatusConflict, "port_in_use", fmt.Sprintf("Le port %d est déjà attribué à un autre projet.", port))
+		}
+		if !proc.PortFree(port) {
+			return 0, fail.New(httpStatusConflict, "port_in_use", fmt.Sprintf("Le port %d est déjà utilisé.", port))
+		}
+		return port, nil
+	}
+	for port := a.cfg.PortMin; port <= a.cfg.PortMax; port++ {
+		if _, ok := used[port]; ok {
+			continue
+		}
+		if !proc.PortFree(port) {
+			continue
+		}
+		return port, nil
+	}
+	return 0, fail.New(httpStatusConflict, "no_port", fmt.Sprintf("Aucun port libre entre %d et %d.", a.cfg.PortMin, a.cfg.PortMax))
+}
+
+func cleanDir(dir string) (string, error) {
+	if strings.TrimSpace(dir) == "" {
+		return "", fail.New(httpStatusBadRequest, "dir_required", "Le dossier du projet est requis.")
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return "", fail.New(httpStatusBadRequest, "dir_invalid", "Dossier invalide.")
+	}
+	st, err := os.Stat(abs)
+	if err != nil || !st.IsDir() {
+		return "", fail.New(httpStatusBadRequest, "dir_missing", "Le dossier du projet est introuvable.")
+	}
+	return abs, nil
+}
+
+func checkID(id string) error {
+	if len(id) < 4 || len(id) > 40 {
+		return store.ErrNotFound
+	}
+	for _, r := range id {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '_':
+		default:
+			return store.ErrNotFound
+		}
+	}
+	return nil
+}
+
+func validateSnapshot(path string) error {
+	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro")
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	var name string
+	if err := db.QueryRow(`SELECT name FROM sqlite_master WHERE type='table' AND name='projects'`).Scan(&name); err != nil {
+		return err
+	}
+	var check string
+	if err := db.QueryRow(`PRAGMA integrity_check`).Scan(&check); err != nil {
+		return err
+	}
+	if check != "ok" {
+		return fmt.Errorf("integrity %s", check)
+	}
+	return nil
+}
+
+type removeOnClose struct {
+	*os.File
+	path string
+}
+
+func (r *removeOnClose) Close() error {
+	err := r.File.Close()
+	_ = os.Remove(r.path)
+	return err
+}
+
+const (
+	httpStatusBadRequest = 400
+	httpStatusConflict   = 409
+	httpStatusInternal   = 500
+)
+
+// Interface check.
+var _ api.Service = (*App)(nil)
+var _ module.Host = (*App)(nil)

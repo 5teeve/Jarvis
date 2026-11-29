@@ -1,0 +1,8 @@
+/bin/
+/jarvis-data/
+*.db
+*.db-wal
+*.db-shm
+*.log
+export.tmp
+import.tmp
