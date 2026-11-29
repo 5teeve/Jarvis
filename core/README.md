@@ -1,6 +1,6 @@
 # Jarvis — cœur
 
-Service local, en Go, pour la fiche d'un projet et son cycle de vie, ses domaines HTTPS locaux et l'interface. Ce dépôt couvre F1, F2 et F3 ; F4 (interface, terminal, coquille Tauri) arrive dans la même branche.
+Service local, en Go, pour la fiche d'un projet et son cycle de vie, ses domaines HTTPS locaux et l'interface. Ce dépôt couvre F1, F2 et F3 ; l'interface, le terminal et la coquille Tauri (F4) sont décrits dans le README racine et `desktop/README.md`.
 
 Le cœur tourne sous l'utilisateur. Il ne demande pas root. Il n'écoute que sur la machine locale.
 
@@ -74,6 +74,8 @@ Ou `make test` et `make build`.
 
 Le jeton d'API est créé au premier lancement dans `<data-dir>/token` (fichier `0600`). Toutes les routes sauf `GET /api/health` exigent `Authorization: Bearer <jeton>`. Le WebSocket, qui ne peut pas poser cet en-tête depuis un navigateur, accepte aussi `?token=`.
 
+La coquille Tauri (`desktop/`) vérifie le port, démarre le cœur si nécessaire avec `JARVIS_BIN` (ou `jarvis` dans le `PATH`), puis injecte le jeton dans la page via `window.__JARVIS_TOKEN__` — jamais dans l'URL. Le cœur est lancé détaché : fermer la fenêtre ne l'arrête pas. Pour plus de détails, voir [`desktop/README.md`](../desktop/README.md).
+
 La base est `<data-dir>/jarvis.db` (SQLite, pilote Go pur). Les journaux sont `<data-dir>/logs/<id>.log`, rotés au démarrage au-delà de 5 Mo.
 
 ## API
@@ -139,4 +141,4 @@ Il est alors servi sous `/api/modules/hello/`, derrière le même jeton. `Host` 
 
 ## Ce qui reste dehors
 
-Interface, terminal et coquille Tauri (F4), bases de données (F5), accès depuis le réseau local (F6), récap du jour (F7), tunnel (F8). Le cœur ne lance pas MySQL, PostgreSQL ou dnsmasq, et n'installe aucun runtime.
+Bases de données (F5), accès depuis le réseau local (F6), récap du jour (F7), tunnel (F8). Le cœur ne lance pas MySQL, PostgreSQL ou dnsmasq, et n'installe aucun runtime.

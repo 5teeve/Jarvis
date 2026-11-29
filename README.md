@@ -27,6 +27,17 @@ make build
 
 Le cœur écoute sur `http://127.0.0.1:3777`. Le jeton est dans `~/.local/share/jarvis/token`.
 
+## Interface desktop
+
+La coquille Tauri ouvre l'interface servie par le cœur et le démarre si besoin ; le cœur survive à la fermeture de la fenêtre.
+
+```bash
+npm --prefix ui install && npm --prefix ui run build
+cd desktop/src-tauri && cargo tauri dev
+```
+
+Voir [`desktop/README.md`](desktop/README.md) pour les prérequis Linux, `cargo tauri build` et `JARVIS_BIN`.
+
 Pour les domaines HTTPS locaux :
 
 ```bash
@@ -47,5 +58,6 @@ En F3, le cœur et Caddy n'écoutent que sur la boucle locale ; l'accès depuis 
 ## Documentation
 
 - [`core/README.md`](core/README.md) — API, configuration, domaine, HTTPS, modules.
+- [`desktop/README.md`](desktop/README.md) — coquille Tauri, prérequis et lancement.
 - [`docs/jarvis-cahier-des-charges.md`](docs/jarvis-cahier-des-charges.md) — produit.
 - [`docs/superpowers/specs/2026-11-29-f3-f4-design.md`](docs/superpowers/specs/2026-11-29-f3-f4-design.md) — conception F3/F4.
