@@ -629,14 +629,16 @@ func (a *App) rootCAPath() string {
 	return filepath.Join(a.cfg.DataDir, "caddy", "pki", "authorities", "local", "root.crt")
 }
 
-// ensureDomains fills the domain of legacy or imported projects.
+// ensureDomains fills or repairs the domain of legacy or imported projects:
+// every stored domain must belong to the configured suffix before Caddy and
+// dnsmasq ever see it.
 func (a *App) ensureDomains() error {
 	items, err := a.store.List()
 	if err != nil {
 		return err
 	}
 	for _, p := range items {
-		if p.Domain != "" {
+		if project.ValidateDomain(p.Domain, a.cfg.DomainSuffix) == nil {
 			continue
 		}
 		domain, err := a.uniqueDomain(p.Name)
@@ -705,6 +707,9 @@ func (a *App) writeDNSConfig(items []project.Project) error {
 	}
 	add(a.cfg.DomainSuffix)
 	for _, p := range items {
+		if project.ValidateDomain(p.Domain, a.cfg.DomainSuffix) != nil {
+			continue
+		}
 		if i := strings.IndexByte(p.Domain, '.'); i >= 0 && i+1 < len(p.Domain) {
 			add(p.Domain[i+1:])
 		}

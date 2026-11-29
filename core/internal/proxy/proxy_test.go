@@ -36,6 +36,21 @@ func TestBuildCaddyfile(t *testing.T) {
 	}
 }
 
+func TestBuildCaddyfileRejectsForeignSuffix(t *testing.T) {
+	cfg := Config{DataDir: "/data", Bind: "127.0.0.1", HTTPPort: 8080, HTTPSPort: 8443, DomainSuffix: "mg"}
+	projects := []project.Project{
+		{Domain: "foo.com", Port: 8001},
+		{Domain: "ok.mg", Port: 8002},
+	}
+	body := buildCaddyfile(cfg, projects, 8080, 8443)
+	if strings.Contains(body, "https://foo.com") || strings.Contains(body, ".com") {
+		t.Fatalf("domaine étranger rendu dans le Caddyfile :\n%s", body)
+	}
+	if !strings.Contains(body, "https://ok.mg") {
+		t.Fatalf("domaine conforme manquant :\n%s", body)
+	}
+}
+
 func TestRootCAMissing(t *testing.T) {
 	m := New(Config{DataDir: t.TempDir(), Bind: "127.0.0.1", DomainSuffix: "mg"}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	defer m.Close()

@@ -101,7 +101,7 @@ func New(d Deps) http.Handler {
 		writeJSON(w, http.StatusNotFound, errBody("not_found", "Route inconnue."))
 	})
 	mux.Handle("/", web.Handler())
-	return recoverMW(d.Log, cors(limitBody(mux)))
+	return recoverMW(d.Log, limitBody(mux))
 }
 
 type handler struct {
@@ -283,7 +283,7 @@ func (h *handler) importBackup(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) terminal(w http.ResponseWriter, r *http.Request) {
-	if !h.authorized(r) {
+	if !h.authorizedWS(r) {
 		writeJSON(w, http.StatusUnauthorized, errBody("unauthorized", "Jeton d'API manquant ou invalide."))
 		return
 	}
@@ -295,7 +295,7 @@ func (h *handler) terminal(w http.ResponseWriter, r *http.Request) {
 	}
 	defer sess.Close()
 
-	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{})
 	if err != nil {
 		h.d.Log.Error("websocket terminal", "err", err)
 		return
@@ -388,11 +388,11 @@ func terminalSize(r *http.Request) (uint16, uint16) {
 }
 
 func (h *handler) events(w http.ResponseWriter, r *http.Request) {
-	if !h.authorized(r) {
+	if !h.authorizedWS(r) {
 		writeJSON(w, http.StatusUnauthorized, errBody("unauthorized", "Jeton d'API manquant ou invalide."))
 		return
 	}
-	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{})
 	if err != nil {
 		h.d.Log.Error("websocket", "err", err)
 		return
@@ -468,17 +468,23 @@ func writeEvent(ctx context.Context, conn *websocket.Conn, ev event.Event) error
 	return conn.Write(wctx, websocket.MessageText, b)
 }
 
+// authorized is for REST routes: the token must never appear in a URL.
 func (h *handler) authorized(r *http.Request) bool {
 	if h.d.Token == "" {
 		return false
 	}
-	got := ""
-	if a := r.Header.Get("Authorization"); strings.HasPrefix(a, "Bearer ") {
-		got = strings.TrimPrefix(a, "Bearer ")
-	} else if q := r.URL.Query().Get("token"); q != "" {
-		got = q
+	a := r.Header.Get("Authorization")
+	if !strings.HasPrefix(a, "Bearer ") {
+		return false
 	}
-	return subtleMatch(got, h.d.Token)
+	return subtleMatch(strings.TrimPrefix(a, "Bearer "), h.d.Token)
+}
+
+// authorizedWS is only for the two WebSocket routes: browsers cannot set an
+// Authorization header on a WebSocket handshake, so ?token= is the explicit
+// exception here. Origin verification is handled by websocket.Accept.
+func (h *handler) authorizedWS(r *http.Request) bool {
+	return h.authorized(r) || subtleMatch(r.URL.Query().Get("token"), h.d.Token)
 }
 
 func subtleMatch(got, want string) bool {
@@ -552,23 +558,6 @@ func limitBody(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Body != nil && r.URL.Path != "/api/import" {
 			r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
-		}
-		next.ServeHTTP(w, r)
-	})
-}
-
-func cors(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if origin := r.Header.Get("Origin"); origin != "" {
-			w.Header().Set("Access-Control-Allow-Origin", origin)
-			w.Header().Set("Vary", "Origin")
-			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
-			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
-			w.Header().Set("Access-Control-Max-Age", "600")
-		}
-		if r.Method == http.MethodOptions {
-			w.WriteHeader(http.StatusNoContent)
-			return
 		}
 		next.ServeHTTP(w, r)
 	})

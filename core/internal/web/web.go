@@ -80,6 +80,9 @@ func (h *handler) serveIndex(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// Les couleurs ci-dessous sont volontairement codées en dur : ce document
+// n'est servi que tant que l'UI n'a pas été construite (avant npm run build),
+// il ne participe donc pas aux jetons de style de l'application.
 const placeholderHTML = `<!doctype html>
 <html lang="fr">
 <head>
