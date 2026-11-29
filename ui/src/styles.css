@@ -1,0 +1,98 @@
+@import '@fontsource/ibm-plex-sans/400.css';
+@import '@fontsource/ibm-plex-sans/600.css';
+@import '@fontsource/ibm-plex-mono/400.css';
+@import '@fontsource/ibm-plex-mono/600.css';
+@import 'tailwindcss';
+
+/* Grayscale-only semantic tokens. Dark mode keeps the exact same names. */
+:root {
+  color-scheme: light;
+  --bg-base: #ffffff;
+  --bg-surface: #f5f5f5;
+  --border: #d4d4d4;
+  --text-primary: #171717;
+  --text-muted: #525252;
+  --text-on-primary: #ffffff;
+  --motion-action: 120ms;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --bg-base: #0a0a0a;
+    --bg-surface: #171717;
+    --border: #404040;
+    --text-primary: #fafafa;
+    --text-muted: #a3a3a3;
+    --text-on-primary: #0a0a0a;
+  }
+}
+
+@theme inline {
+  --color-bg-base: var(--bg-base);
+  --color-bg-surface: var(--bg-surface);
+  --color-border: var(--border);
+  --color-text-primary: var(--text-primary);
+  --color-text-muted: var(--text-muted);
+  --color-text-on-primary: var(--text-on-primary);
+
+  --font-sans: 'IBM Plex Sans', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, monospace;
+
+  --text-sm: 13px;
+  --text-sm--line-height: 20px;
+  --text-md: 15px;
+  --text-md--line-height: 22px;
+  --text-lg: 20px;
+  --text-lg--line-height: 28px;
+
+  --radius-control: 4px;
+  --radius-panel: 6px;
+}
+
+@layer base {
+  html {
+    background: var(--bg-base);
+  }
+
+  body {
+    margin: 0;
+    background: var(--bg-base);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: var(--text-md);
+    line-height: var(--text-md--line-height);
+    font-weight: 400;
+  }
+
+  button,
+  input,
+  select,
+  textarea {
+    font: inherit;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--text-primary);
+    outline-offset: 2px;
+  }
+}
+
+/* Transitions are opt-in and only apply to elements reacting to an action. */
+@layer components {
+  .action-motion {
+    transition:
+      background-color var(--motion-action) ease-out,
+      border-color var(--motion-action) ease-out,
+      color var(--motion-action) ease-out,
+      opacity var(--motion-action) ease-out;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .action-motion,
+  .action-motion * {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}
