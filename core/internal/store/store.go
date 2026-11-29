@@ -521,7 +521,7 @@ func mapWriteErr(err error) error {
 		return nil
 	}
 	if strings.Contains(err.Error(), "UNIQUE") {
-		return fail.New(http.StatusConflict, "conflict", "Le nom ou le port est déjà utilisé.")
+		return fail.New(http.StatusConflict, "conflict", "Le nom, le port ou le domaine est déjà utilisé.")
 	}
 	return err
 }

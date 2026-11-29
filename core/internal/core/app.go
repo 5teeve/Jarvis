@@ -23,6 +23,7 @@ import (
 	"jarvis.local/core/internal/module"
 	"jarvis.local/core/internal/proc"
 	"jarvis.local/core/internal/project"
+	"jarvis.local/core/internal/proxy"
 	"jarvis.local/core/internal/store"
 	"jarvis.local/core/internal/token"
 	"jarvis.local/core/internal/version"
@@ -37,6 +38,8 @@ type App struct {
 	sup     *proc.Supervisor
 	token   string
 	modules []module.Module
+	proxy   *proxy.Manager
+	dnsPath string
 	mu      sync.Mutex
 }
 
@@ -50,6 +53,7 @@ func Open(cfg config.Config, log *slog.Logger, modules []module.Module) (*App, e
 		return nil, err
 	}
 	cfg.DataDir = abs
+	cfg.DomainSuffix = strings.TrimPrefix(strings.TrimSpace(cfg.DomainSuffix), ".")
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
@@ -91,6 +95,12 @@ func Open(cfg config.Config, log *slog.Logger, modules []module.Module) (*App, e
 		sup:     sup,
 		token:   tok,
 		modules: modules,
+		dnsPath: filepath.Join(cfg.DataDir, "dnsmasq", "jarvis.conf"),
+	}
+	if err := app.ensureDomains(); err != nil {
+		_ = sup.Shutdown(context.Background())
+		_ = st.Close()
+		return nil, err
 	}
 	var started []module.Module
 	for _, m := range modules {
@@ -105,6 +115,18 @@ func Open(cfg config.Config, log *slog.Logger, modules []module.Module) (*App, e
 			return nil, err
 		}
 		started = append(started, m)
+	}
+	if cfg.Proxy {
+		app.proxy = proxy.New(proxy.Config{
+			DataDir:      cfg.DataDir,
+			Bind:         cfg.ProxyBind,
+			DomainSuffix: cfg.DomainSuffix,
+			HTTPPort:     cfg.HTTPPort,
+			HTTPSPort:    cfg.HTTPSPort,
+		}, log)
+		if err := app.syncProxy(); err != nil {
+			log.Error("proxy local", "err", err)
+		}
 	}
 	return app, nil
 }
@@ -146,6 +168,9 @@ func (a *App) Run(ctx context.Context) error {
 	go func() { errCh <- srv.Serve(ln) }()
 	select {
 	case err := <-errCh:
+		if a.proxy != nil {
+			_ = a.proxy.Close()
+		}
 		if errors.Is(err, http.ErrServerClosed) {
 			return nil
 		}
@@ -164,6 +189,11 @@ func (a *App) Run(ctx context.Context) error {
 				a.log.Error("arrêt module", "id", a.modules[i].ID(), "err", err)
 			}
 		}
+		if a.proxy != nil {
+			if err := a.proxy.Close(); err != nil {
+				a.log.Error("arrêt proxy", "err", err)
+			}
+		}
 		return a.store.Close()
 	}
 }
@@ -176,6 +206,11 @@ func (a *App) Close() error {
 	for i := len(a.modules) - 1; i >= 0; i-- {
 		if stopErr := a.modules[i].Stop(ctx); stopErr != nil && err == nil {
 			err = stopErr
+		}
+	}
+	if a.proxy != nil {
+		if closeErr := a.proxy.Close(); closeErr != nil && err == nil {
+			err = closeErr
 		}
 	}
 	if closeErr := a.store.Close(); closeErr != nil && err == nil {
@@ -247,6 +282,13 @@ func (a *App) Create(ctx context.Context, req project.CreateRequest) (project.Vi
 	if err := project.ValidateEnv(env); err != nil {
 		return project.View{}, err
 	}
+	domain := ""
+	if req.Domain != nil {
+		domain = strings.TrimSpace(*req.Domain)
+		if err := project.ValidateDomain(domain, a.cfg.DomainSuffix); err != nil {
+			return project.View{}, err
+		}
+	}
 
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -254,6 +296,21 @@ func (a *App) Create(ctx context.Context, req project.CreateRequest) (project.Vi
 		return project.View{}, err
 	} else if taken {
 		return project.View{}, fail.New(httpStatusConflict, "name_taken", "Le nom est déjà utilisé.")
+	}
+	if domain != "" {
+		taken, err := a.store.DomainExists(domain, "")
+		if err != nil {
+			return project.View{}, err
+		}
+		if taken {
+			return project.View{}, fail.New(httpStatusConflict, "domain_taken", "Le domaine est déjà utilisé.")
+		}
+	} else {
+		var err error
+		domain, err = a.uniqueDomain(name)
+		if err != nil {
+			return project.View{}, err
+		}
 	}
 	port, err := a.pickPort(req.Port)
 	if err != nil {
@@ -266,10 +323,12 @@ func (a *App) Create(ctx context.Context, req project.CreateRequest) (project.Vi
 		Command: command,
 		Env:     env,
 		Port:    port,
+		Domain:  domain,
 	})
 	if err != nil {
 		return project.View{}, err
 	}
+	a.syncProxy()
 	return a.sup.View(p), nil
 }
 
@@ -351,6 +410,20 @@ func (a *App) Update(ctx context.Context, id string, req project.UpdateRequest) 
 		}
 		p.Port = port
 	}
+	if req.Domain != nil {
+		domain := strings.TrimSpace(*req.Domain)
+		if err := project.ValidateDomain(domain, a.cfg.DomainSuffix); err != nil {
+			return project.View{}, err
+		}
+		taken, err := a.store.DomainExists(domain, id)
+		if err != nil {
+			return project.View{}, err
+		}
+		if taken {
+			return project.View{}, fail.New(httpStatusConflict, "domain_taken", "Le domaine est déjà utilisé.")
+		}
+		p.Domain = domain
+	}
 	if err := a.store.Save(p); err != nil {
 		return project.View{}, err
 	}
@@ -358,6 +431,7 @@ func (a *App) Update(ctx context.Context, id string, req project.UpdateRequest) 
 	if err != nil {
 		return project.View{}, err
 	}
+	a.syncProxy()
 	return a.sup.View(saved), nil
 }
 
@@ -378,6 +452,7 @@ func (a *App) Delete(ctx context.Context, id string) error {
 	a.sup.Forget(id)
 	_ = os.Remove(filepath.Join(a.cfg.DataDir, "logs", id+".log"))
 	_ = os.Remove(filepath.Join(a.cfg.DataDir, "logs", id+".log.1"))
+	a.syncProxy()
 	return nil
 }
 
@@ -488,6 +563,10 @@ func (a *App) Import(ctx context.Context, r io.Reader) error {
 		return err
 	}
 	a.sup.ResetMemory()
+	if err := a.ensureDomains(); err != nil {
+		return err
+	}
+	a.syncProxy()
 	return nil
 }
 
@@ -496,6 +575,103 @@ func (a *App) must(id string) (project.Project, error) {
 		return project.Project{}, err
 	}
 	return a.store.Get(id)
+}
+
+// Info implements api.Service.
+func (a *App) Info(ctx context.Context) (api.Info, error) {
+	st := proxy.Status{
+		Enabled:   false,
+		HTTPPort:  a.cfg.HTTPPort,
+		HTTPSPort: a.cfg.HTTPSPort,
+		RootCA:    a.rootCAPath(),
+	}
+	if a.proxy != nil {
+		st = a.proxy.Status()
+	}
+	return api.Info{
+		Version:       version.Version,
+		Listen:        a.cfg.Listen,
+		DataDir:       a.cfg.DataDir,
+		DomainSuffix:  a.cfg.DomainSuffix,
+		HTTPPort:      st.HTTPPort,
+		HTTPSPort:     st.HTTPSPort,
+		Proxy:         st,
+		DNSConfigPath: a.dnsPath,
+	}, nil
+}
+
+// RootCA implements api.Service.
+func (a *App) RootCA(ctx context.Context) ([]byte, error) {
+	if a.proxy == nil {
+		return nil, fail.New(httpStatusNotFound, "proxy_disabled", "Le proxy local est désactivé.")
+	}
+	return a.proxy.RootCA()
+}
+
+func (a *App) rootCAPath() string {
+	return filepath.Join(a.cfg.DataDir, "caddy", "pki", "authorities", "local", "root.crt")
+}
+
+// ensureDomains fills the domain of legacy or imported projects.
+func (a *App) ensureDomains() error {
+	items, err := a.store.List()
+	if err != nil {
+		return err
+	}
+	for _, p := range items {
+		if p.Domain != "" {
+			continue
+		}
+		domain, err := a.uniqueDomain(p.Name)
+		if err != nil {
+			return err
+		}
+		p.Domain = domain
+		if err := a.store.Save(p); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (a *App) uniqueDomain(name string) (string, error) {
+	base := project.Slug(name)
+	suffix := strings.TrimPrefix(a.cfg.DomainSuffix, ".")
+	for n := 1; n <= 10000; n++ {
+		candidate := project.DomainFor(name, suffix)
+		if n > 1 {
+			candidate = fmt.Sprintf("%s-%d", base, n)
+			if suffix != "" {
+				candidate += "." + suffix
+			}
+		}
+		exists, err := a.store.DomainExists(candidate, "")
+		if err != nil {
+			return "", err
+		}
+		if !exists {
+			return candidate, nil
+		}
+	}
+	return "", fail.New(httpStatusConflict, "domain_exhausted", "Aucun domaine libre pour ce projet.")
+}
+
+// syncProxy reloads Caddy from the stored sheets. A failure is logged and never
+// undoes the mutation that triggered it.
+func (a *App) syncProxy() error {
+	if a.proxy == nil {
+		return nil
+	}
+	items, err := a.store.List()
+	if err != nil {
+		a.log.Error("liste projets pour le proxy", "err", err)
+		return err
+	}
+	if err := a.proxy.Sync(items); err != nil {
+		a.log.Error("synchronisation du proxy", "err", err)
+		return err
+	}
+	return nil
 }
 
 func (a *App) pickPort(explicit *int) (int, error) {
@@ -590,6 +766,7 @@ func (r *removeOnClose) Close() error {
 
 const (
 	httpStatusBadRequest = 400
+	httpStatusNotFound   = 404
 	httpStatusConflict   = 409
 	httpStatusInternal   = 500
 )

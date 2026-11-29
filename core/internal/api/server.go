@@ -19,6 +19,7 @@ import (
 	"jarvis.local/core/internal/fail"
 	"jarvis.local/core/internal/module"
 	"jarvis.local/core/internal/project"
+	"jarvis.local/core/internal/proxy"
 	"jarvis.local/core/internal/store"
 )
 
@@ -37,7 +38,21 @@ type Service interface {
 	Sessions(ctx context.Context, id string, limit int) ([]store.Session, error)
 	Export(ctx context.Context) (io.ReadCloser, error)
 	Import(ctx context.Context, r io.Reader) error
+	Info(ctx context.Context) (Info, error)
+	RootCA(ctx context.Context) ([]byte, error)
 	Events() *event.Bus
+}
+
+// Info is the core's public runtime description.
+type Info struct {
+	Version       string       `json:"version"`
+	Listen        string       `json:"listen"`
+	DataDir       string       `json:"dataDir"`
+	DomainSuffix  string       `json:"domainSuffix"`
+	HTTPPort      int          `json:"httpPort"`
+	HTTPSPort     int          `json:"httpsPort"`
+	Proxy         proxy.Status `json:"proxy"`
+	DNSConfigPath string       `json:"dnsConfigPath"`
 }
 
 // Deps wires the HTTP server.
@@ -57,6 +72,8 @@ func New(d Deps) http.Handler {
 	h := &handler{d: d}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", h.health)
+	mux.HandleFunc("GET /api/info", h.wrap(h.info))
+	mux.HandleFunc("GET /api/tls/root", h.wrap(h.rootCA))
 	mux.HandleFunc("GET /api/projects", h.wrap(h.list))
 	mux.HandleFunc("POST /api/projects", h.wrap(h.create))
 	mux.HandleFunc("GET /api/projects/{id}", h.wrap(h.get))
@@ -85,6 +102,27 @@ type handler struct {
 
 func (h *handler) health(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "version": h.d.Version})
+}
+
+func (h *handler) info(w http.ResponseWriter, r *http.Request) {
+	info, err := h.d.Svc.Info(r.Context())
+	if err != nil {
+		h.writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, info)
+}
+
+func (h *handler) rootCA(w http.ResponseWriter, r *http.Request) {
+	b, err := h.d.Svc.RootCA(r.Context())
+	if err != nil {
+		h.writeErr(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/x-pem-file")
+	w.Header().Set("Content-Disposition", `attachment; filename="jarvis-local-ca.crt"`)
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(b)
 }
 
 func (h *handler) list(w http.ResponseWriter, r *http.Request) {

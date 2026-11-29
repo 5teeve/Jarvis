@@ -37,7 +37,7 @@ func buildCaddyfile(cfg Config, projects []project.Project, httpPort, httpsPort 
 	b.WriteString("}\n\n")
 
 	for _, p := range projects {
-		if project.ValidateDomain(p.Domain, cfg.DomainSuffix) != nil {
+		if project.ValidateDomain(p.Domain, "") != nil {
 			continue
 		}
 		if p.Port < 1 || p.Port > 65535 {
