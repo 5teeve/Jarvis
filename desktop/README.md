@@ -38,7 +38,7 @@ cargo tauri dev     # fenêtre de développement
 cargo tauri build   # paquet installable
 ```
 
-`cargo tauri` lit `tauri.conf.json` ; `frontendDist` pointe sur `../../ui/dist`. La fenêtre est créée en Rust, pas depuis la configuration (`windows: []`). Aucune URL `devUrl` n'est définie : la cible reste le cœur local.
+`cargo tauri` lit `tauri.conf.json` ; `frontendDist` pointe sur `../../core/internal/web/dist`, le dossier produit par Vite (voir `ui/vite.config.ts`). La fenêtre est créée en Rust, pas depuis la configuration (`windows: []`). Aucune URL `devUrl` n'est définie : la cible reste le cœur local.
 
 ## `JARVIS_BIN`
 
@@ -52,4 +52,4 @@ Si le cœur utilise un dossier de données personnalisé, définissez le même `
 
 ## Vérification
 
-Les commandes ci-dessus décrivent la procédure de référence. L'état des vérifications effectuées sur cette machine est consigné dans le rapport de la tâche F4 ; un build complet reste à lancer avec `cargo tauri build`.
+La compilation a été vérifiée sur cette machine avec les prérequis ci-dessus et les assets UI réellement produits par Vite. Depuis `desktop/src-tauri`, la commande `cargo tauri build` (CLI Tauri 2.13.0, Rust 1.100.1) a produit le binaire `target/release/jarvis-desktop` et les paquets deb, rpm, AppImage et pacman. Le lancement graphique complet de la fenêtre n'a pas été testé ici.

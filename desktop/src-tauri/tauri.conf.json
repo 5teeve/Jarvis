@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "identifier": "com.jarvis.desktop",
   "build": {
-    "frontendDist": "../../ui/dist"
+    "frontendDist": "../../core/internal/web/dist"
   },
   "app": {
     "windows": [],
