@@ -5,7 +5,9 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -66,6 +68,26 @@ func TestInfoAndRootCADisabled(t *testing.T) {
 	res = do(t, http.MethodGet, srv.URL+"/api/tls/root", token, nil)
 	if res.StatusCode != 404 {
 		t.Fatalf("root ca %d %s", res.StatusCode, res.Body)
+	}
+}
+
+func TestDNSConfig(t *testing.T) {
+	app, srv := newServer(t)
+	token := app.Token()
+	for _, name := range []string{"Alpha", "Beta"} {
+		if res := do(t, http.MethodPost, srv.URL+"/api/projects", token, map[string]any{"dir": t.TempDir(), "name": name}); res.StatusCode != 201 {
+			t.Fatal(string(res.Body))
+		}
+	}
+	body, err := os.ReadFile(filepath.Join(app.DataDir(), "dnsmasq", "jarvis.conf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(body)
+	for _, want := range []string{"address=/.mg/127.0.0.1", "address=/.mg/::1"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("missing %q in\n%s", want, text)
+		}
 	}
 }
 

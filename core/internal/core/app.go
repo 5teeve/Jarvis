@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -124,9 +125,9 @@ func Open(cfg config.Config, log *slog.Logger, modules []module.Module) (*App, e
 			HTTPPort:     cfg.HTTPPort,
 			HTTPSPort:    cfg.HTTPSPort,
 		}, log)
-		if err := app.syncProxy(); err != nil {
-			log.Error("proxy local", "err", err)
-		}
+	}
+	if err := app.syncProxy(); err != nil {
+		log.Error("synchronisation locale", "err", err)
 	}
 	return app, nil
 }
@@ -656,22 +657,72 @@ func (a *App) uniqueDomain(name string) (string, error) {
 	return "", fail.New(httpStatusConflict, "domain_exhausted", "Aucun domaine libre pour ce projet.")
 }
 
-// syncProxy reloads Caddy from the stored sheets. A failure is logged and never
-// undoes the mutation that triggered it.
+// syncProxy reloads Caddy from the stored sheets and refreshes the DNS file.
+// A failure is logged and never undoes the mutation that triggered it.
 func (a *App) syncProxy() error {
-	if a.proxy == nil {
-		return nil
-	}
 	items, err := a.store.List()
 	if err != nil {
 		a.log.Error("liste projets pour le proxy", "err", err)
 		return err
+	}
+	if err := a.writeDNSConfig(items); err != nil {
+		a.log.Error("configuration DNS", "err", err)
+	}
+	if a.proxy == nil {
+		return nil
 	}
 	if err := a.proxy.Sync(items); err != nil {
 		a.log.Error("synchronisation du proxy", "err", err)
 		return err
 	}
 	return nil
+}
+
+// writeDNSConfig writes the dnsmasq fragment for every suffix in use.
+func (a *App) writeDNSConfig(items []project.Project) error {
+	seen := map[string]struct{}{}
+	add := func(s string) {
+		s = strings.TrimPrefix(strings.TrimSpace(s), ".")
+		if validDNSSuffix(s) {
+			seen[s] = struct{}{}
+		}
+	}
+	add(a.cfg.DomainSuffix)
+	for _, p := range items {
+		if i := strings.IndexByte(p.Domain, '.'); i >= 0 && i+1 < len(p.Domain) {
+			add(p.Domain[i+1:])
+		}
+	}
+	suffixes := make([]string, 0, len(seen))
+	for s := range seen {
+		suffixes = append(suffixes, s)
+	}
+	sort.Strings(suffixes)
+
+	var b strings.Builder
+	b.WriteString("# Généré par Jarvis. Ne pas modifier à la main.\n")
+	for _, s := range suffixes {
+		fmt.Fprintf(&b, "address=/.%s/127.0.0.1\n", s)
+		fmt.Fprintf(&b, "address=/.%s/::1\n", s)
+	}
+	if err := os.MkdirAll(filepath.Dir(a.dnsPath), 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(a.dnsPath, []byte(b.String()), 0o600)
+}
+
+func validDNSSuffix(s string) bool {
+	if s == "" || len(s) > 100 || strings.HasPrefix(s, ".") || strings.HasSuffix(s, ".") || strings.HasSuffix(s, "-") || strings.Contains(s, "..") {
+		return false
+	}
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '.', r == '-':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func (a *App) pickPort(explicit *int) (int, error) {
