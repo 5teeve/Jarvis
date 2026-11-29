@@ -22,6 +22,7 @@ import (
 	"jarvis.local/core/internal/proxy"
 	"jarvis.local/core/internal/store"
 	"jarvis.local/core/internal/terminal"
+	"jarvis.local/core/internal/web"
 )
 
 // Service is what the HTTP layer needs from the core. The process supervisor
@@ -99,6 +100,7 @@ func New(d Deps) http.Handler {
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusNotFound, errBody("not_found", "Route inconnue."))
 	})
+	mux.Handle("/", web.Handler())
 	return recoverMW(d.Log, cors(limitBody(mux)))
 }
 
