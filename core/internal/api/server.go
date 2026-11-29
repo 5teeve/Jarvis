@@ -21,6 +21,7 @@ import (
 	"jarvis.local/core/internal/project"
 	"jarvis.local/core/internal/proxy"
 	"jarvis.local/core/internal/store"
+	"jarvis.local/core/internal/terminal"
 )
 
 // Service is what the HTTP layer needs from the core. The process supervisor
@@ -40,6 +41,7 @@ type Service interface {
 	Import(ctx context.Context, r io.Reader) error
 	Info(ctx context.Context) (Info, error)
 	RootCA(ctx context.Context) ([]byte, error)
+	Terminal(ctx context.Context, id string, cols, rows uint16) (*terminal.Session, error)
 	Events() *event.Bus
 }
 
@@ -84,6 +86,7 @@ func New(d Deps) http.Handler {
 	mux.HandleFunc("POST /api/projects/{id}/restart", h.wrap(h.restart))
 	mux.HandleFunc("GET /api/projects/{id}/logs", h.wrap(h.logs))
 	mux.HandleFunc("GET /api/projects/{id}/sessions", h.wrap(h.sessions))
+	mux.HandleFunc("GET /api/projects/{id}/terminal", h.terminal)
 	mux.HandleFunc("GET /api/events", h.events)
 	mux.HandleFunc("GET /api/export", h.wrap(h.export))
 	mux.HandleFunc("POST /api/import", h.wrap(h.importBackup))
@@ -93,6 +96,9 @@ func New(d Deps) http.Handler {
 		prefix := "/api/modules/" + m.ID()
 		mux.Handle(prefix+"/", h.wrapHandler(http.StripPrefix(prefix, sub)))
 	}
+	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusNotFound, errBody("not_found", "Route inconnue."))
+	})
 	return recoverMW(d.Log, cors(limitBody(mux)))
 }
 
@@ -272,6 +278,111 @@ func (h *handler) importBackup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *handler) terminal(w http.ResponseWriter, r *http.Request) {
+	if !h.authorized(r) {
+		writeJSON(w, http.StatusUnauthorized, errBody("unauthorized", "Jeton d'API manquant ou invalide."))
+		return
+	}
+	cols, rows := terminalSize(r)
+	sess, err := h.d.Svc.Terminal(r.Context(), r.PathValue("id"), cols, rows)
+	if err != nil {
+		h.writeErr(w, err)
+		return
+	}
+	defer sess.Close()
+
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+	if err != nil {
+		h.d.Log.Error("websocket terminal", "err", err)
+		return
+	}
+	defer conn.Close(websocket.StatusNormalClosure, "")
+	conn.SetReadLimit(1 << 20)
+
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+
+	writeDone := make(chan struct{})
+	go func() {
+		defer close(writeDone)
+		buf := make([]byte, 32*1024)
+		for {
+			n, readErr := sess.Read(buf)
+			if n > 0 {
+				if writeErr := conn.Write(ctx, websocket.MessageBinary, buf[:n]); writeErr != nil {
+					return
+				}
+			}
+			if readErr != nil {
+				break
+			}
+		}
+		code := sess.WaitCode()
+		b, _ := json.Marshal(map[string]any{"type": "exit", "code": code})
+		wctx, wcancel := context.WithTimeout(ctx, 2*time.Second)
+		defer wcancel()
+		_ = conn.Write(wctx, websocket.MessageText, b)
+	}()
+
+	for {
+		typ, data, err := conn.Read(ctx)
+		if err != nil {
+			break
+		}
+		if typ != websocket.MessageText {
+			continue
+		}
+		var msg struct {
+			Type string `json:"type"`
+			Data string `json:"data"`
+			Cols uint16 `json:"cols"`
+			Rows uint16 `json:"rows"`
+		}
+		if json.Unmarshal(data, &msg) != nil {
+			continue
+		}
+		switch msg.Type {
+		case "input":
+			_, _ = sess.Write([]byte(msg.Data))
+		case "resize":
+			_ = sess.Resize(msg.Cols, msg.Rows)
+		}
+	}
+	cancel()
+	_ = sess.Close()
+	select {
+	case <-writeDone:
+	case <-time.After(2 * time.Second):
+	}
+}
+
+func terminalSize(r *http.Request) (uint16, uint16) {
+	cols, rows := 80, 24
+	if raw := r.URL.Query().Get("cols"); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil {
+			cols = n
+		}
+	}
+	if raw := r.URL.Query().Get("rows"); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil {
+			rows = n
+		}
+	}
+	if cols < 20 {
+		cols = 20
+	}
+	if cols > 500 {
+		cols = 500
+	}
+	if rows < 5 {
+		rows = 5
+	}
+	if rows > 300 {
+		rows = 300
+	}
+	return uint16(cols), uint16(rows)
 }
 
 func (h *handler) events(w http.ResponseWriter, r *http.Request) {

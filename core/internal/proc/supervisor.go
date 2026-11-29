@@ -240,7 +240,7 @@ func (s *Supervisor) Start(_ context.Context, p project.Project) error {
 	bin, args := shellCmd(p.Command)
 	cmd := exec.Command(bin, args...)
 	cmd.Dir = p.Dir
-	cmd.Env = buildEnv(p)
+	cmd.Env = BuildEnv(p)
 	cmd.Stdout = f
 	cmd.Stderr = f
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -875,16 +875,16 @@ func shellCmd(command string) (string, []string) {
 	return "/bin/sh", []string{"-c", command}
 }
 
-func buildEnv(p project.Project) []string {
+func BuildEnv(p project.Project) []string {
 	skip := map[string]struct{}{
 		"PORT": {}, "SERVER_PORT": {},
 		"JARVIS_PROJECT_ID": {}, "JARVIS_PROJECT_DIR": {},
-		"PYTHONUNBUFFERED": {},
+		"PYTHONUNBUFFERED": {}, "TERM": {},
 	}
 	for k := range p.Env {
 		skip[k] = struct{}{}
 	}
-	out := make([]string, 0, len(os.Environ())+len(p.Env)+5)
+	out := make([]string, 0, len(os.Environ())+len(p.Env)+6)
 	for _, e := range os.Environ() {
 		k, _, ok := strings.Cut(e, "=")
 		if !ok {
@@ -897,7 +897,7 @@ func buildEnv(p project.Project) []string {
 	}
 	keys := make([]string, 0, len(p.Env))
 	for k := range p.Env {
-		if k == "PORT" || k == "SERVER_PORT" {
+		if k == "PORT" || k == "SERVER_PORT" || k == "TERM" {
 			continue
 		}
 		keys = append(keys, k)
@@ -913,6 +913,7 @@ func buildEnv(p project.Project) []string {
 		"JARVIS_PROJECT_ID="+p.ID,
 		"JARVIS_PROJECT_DIR="+p.Dir,
 		"PYTHONUNBUFFERED=1",
+		"TERM=xterm-256color",
 	)
 	return out
 }

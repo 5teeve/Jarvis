@@ -26,6 +26,7 @@ import (
 	"jarvis.local/core/internal/project"
 	"jarvis.local/core/internal/proxy"
 	"jarvis.local/core/internal/store"
+	"jarvis.local/core/internal/terminal"
 	"jarvis.local/core/internal/token"
 	"jarvis.local/core/internal/version"
 )
@@ -576,6 +577,21 @@ func (a *App) must(id string) (project.Project, error) {
 		return project.Project{}, err
 	}
 	return a.store.Get(id)
+}
+
+// Terminal implements api.Service.
+func (a *App) Terminal(ctx context.Context, id string, cols, rows uint16) (*terminal.Session, error) {
+	p, err := a.must(id)
+	if err != nil {
+		return nil, err
+	}
+	return terminal.Start(terminal.Config{
+		Dir:   p.Dir,
+		Env:   proc.BuildEnv(p),
+		Shell: terminal.DefaultShell(),
+		Cols:  cols,
+		Rows:  rows,
+	})
 }
 
 // Info implements api.Service.
