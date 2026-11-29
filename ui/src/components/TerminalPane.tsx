@@ -117,9 +117,17 @@ function serverMessage(raw: string): TerminalServerMessage | undefined {
   return undefined;
 }
 
-export default function TerminalPane({ projectId }: { projectId: string }) {
+export default function TerminalPane({
+  projectId,
+  active = true,
+}: {
+  projectId: string;
+  active?: boolean;
+}) {
   const container = useRef<HTMLDivElement>(null);
   const connect = useRef<() => void>(() => {});
+  const fitAndResize = useRef<() => void>(() => {});
+  const focusTerminal = useRef<() => void>(() => {});
   const [state, setState] = useState<TerminalState>('connecting');
   const [message, setMessage] = useState<string | undefined>();
 
@@ -165,8 +173,12 @@ export default function TerminalPane({ projectId }: { projectId: string }) {
       }
       sendResize();
     };
+    fitAndResize.current = resize;
+    focusTerminal.current = () => terminal.focus();
 
-    const observer = new ResizeObserver(resize);
+    const observer = new ResizeObserver(() => {
+      if (element.clientWidth > 0 && element.clientHeight > 0) resize();
+    });
     observer.observe(element);
 
     const input = terminal.onData((data) => {
@@ -254,6 +266,8 @@ export default function TerminalPane({ projectId }: { projectId: string }) {
     return () => {
       disposed = true;
       connect.current = () => {};
+      fitAndResize.current = () => {};
+      focusTerminal.current = () => {};
       observer.disconnect();
       input.dispose();
       colorScheme.removeEventListener('change', refreshTheme);
@@ -262,6 +276,16 @@ export default function TerminalPane({ projectId }: { projectId: string }) {
       terminal.dispose();
     };
   }, [projectId]);
+
+  useEffect(() => {
+    if (!active) return;
+    // Le conteneur redevient visible : recalculer la taille puis rendre le focus.
+    const frame = requestAnimationFrame(() => {
+      fitAndResize.current();
+      focusTerminal.current();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [active]);
 
   const { shape, label } = STATE_LABELS[state];
 

@@ -173,8 +173,8 @@ export default function ProjectPage({ projectId, tab, onNavigate, onTabChange }:
         <TabsContent value="logs">
           <LogViewer projectId={project.id} />
         </TabsContent>
-        <TabsContent value="terminal">
-          {activeTab === 'terminal' ? <TerminalPane projectId={project.id} /> : null}
+        <TabsContent value="terminal" forceMount className="data-[state=inactive]:hidden">
+          <TerminalPane projectId={project.id} active={activeTab === 'terminal'} />
         </TabsContent>
         <TabsContent value="config">
           <ProjectForm
