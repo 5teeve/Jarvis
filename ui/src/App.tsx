@@ -1,9 +1,17 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState } from 'react';
 
 import { useAuth } from './auth';
 import { useEvents } from './events';
-import { Button, Field, Input, StatusBadge } from './ui';
-import type { ProjectStatus } from './types';
+import Home from './pages/Home';
+import Login from './pages/Login';
+import ProjectPage from './pages/Project';
+import Settings from './pages/Settings';
+import { Button } from './ui';
+
+type Route =
+  | { name: 'home' }
+  | { name: 'project'; id: string; tab?: string }
+  | { name: 'settings' };
 
 const CONNECTION_LABELS = {
   offline: '○ Déconnecté',
@@ -12,92 +20,96 @@ const CONNECTION_LABELS = {
   reconnecting: '◐ Reconnexion',
 } as const;
 
-function Login() {
-  const { signIn } = useAuth();
-  const [token, setToken] = useState('');
-  const [error, setError] = useState<string | undefined>();
-  const [busy, setBusy] = useState(false);
+function parseRoute(hash: string): Route {
+  const value = hash.startsWith('#') ? hash.slice(1) : hash;
+  const path = value.split('?')[0] ?? '/';
+  if (path === '/settings') return { name: 'settings' };
+  const projectMatch = /^\/p\/([^/]+)(?:\/([^/]+))?$/.exec(path);
+  if (projectMatch?.[1]) {
+    return {
+      name: 'project',
+      id: decodeURIComponent(projectMatch[1]),
+      tab: projectMatch[2] ? decodeURIComponent(projectMatch[2]) : undefined,
+    };
+  }
+  return { name: 'home' };
+}
 
-  const submit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    setBusy(true);
-    setError(undefined);
-    const ok = await signIn(token);
-    setBusy(false);
-    if (!ok) setError("Jeton invalide. Vérifiez la commande « jarvis --print-token ».");
-  };
+function useHashRoute(): Route {
+  const [route, setRoute] = useState<Route>(() => parseRoute(window.location.hash));
+  useEffect(() => {
+    const update = () => setRoute(parseRoute(window.location.hash));
+    window.addEventListener('hashchange', update);
+    return () => window.removeEventListener('hashchange', update);
+  }, []);
+  return route;
+}
 
-  return (
-    <main className="mx-auto flex min-h-screen max-w-md items-center px-4">
-      <form
-        onSubmit={(event) => void submit(event)}
-        className="w-full rounded-panel border border-border bg-bg-surface p-6"
-      >
-        <h1 className="text-lg font-semibold">Connexion à Jarvis</h1>
-        <p className="mt-1 text-sm text-text-muted">
-          Saisissez le jeton affiché par la commande suivante :
-        </p>
-        <code className="mt-3 block rounded-control border border-border bg-bg-base px-2 py-1 font-mono text-sm">
-          jarvis --print-token
-        </code>
-        <div className="mt-5">
-          <Field label="Jeton d'API" htmlFor="token" error={error} required>
-            <Input
-              id="token"
-              type="password"
-              autoComplete="current-password"
-              value={token}
-              onChange={(event) => setToken(event.target.value)}
-              invalid={Boolean(error)}
-              aria-describedby={error ? 'token-error' : undefined}
-              required
-            />
-          </Field>
-        </div>
-        <Button type="submit" className="mt-5 w-full" loading={busy} disabled={!token.trim()}>
-          Se connecter
-        </Button>
-      </form>
-    </main>
-  );
+function navigate(path: string): void {
+  window.location.hash = path;
 }
 
 export default function App() {
   const { status, info, signOut } = useAuth();
-  const { connection, statuses } = useEvents();
+  const { connection } = useEvents();
+  const route = useHashRoute();
 
   if (status === 'loading') {
     return <main className="p-6 text-text-muted">Chargement…</main>;
   }
   if (status !== 'authenticated') return <Login />;
 
-  // Task 5 replaces this placeholder with the projects, detail and settings screens.
-  const liveStatuses = Object.values(statuses) as ProjectStatus[];
-
   return (
     <div className="min-h-screen">
-      <header className="flex items-center justify-between gap-4 border-b border-border bg-bg-surface px-4 py-3">
-        <div className="flex items-baseline gap-3">
-          <span className="text-lg font-semibold">Jarvis</span>
-          {info && <span className="text-sm text-text-muted">v{info.version}</span>}
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-control focus:border focus:border-border focus:bg-bg-base focus:px-3 focus:py-2"
+      >
+        Aller au contenu
+      </a>
+      <header className="flex flex-wrap items-center justify-between gap-4 border-b border-border bg-bg-surface px-4 py-3">
+        <div className="flex flex-wrap items-center gap-4">
+          <a href="#/" className="flex items-baseline gap-2 hover:underline">
+            <span className="text-lg font-semibold">Jarvis</span>
+            {info && <span className="text-sm text-text-muted">v{info.version}</span>}
+          </a>
+          <nav aria-label="Navigation principale" className="flex items-center gap-3 text-sm">
+            <a
+              href="#/"
+              className={route.name === 'home' ? 'font-semibold' : 'text-text-muted hover:text-text-primary'}
+              aria-current={route.name === 'home' ? 'page' : undefined}
+            >
+              Projets
+            </a>
+            <a
+              href="#/settings"
+              className={
+                route.name === 'settings' ? 'font-semibold' : 'text-text-muted hover:text-text-primary'
+              }
+              aria-current={route.name === 'settings' ? 'page' : undefined}
+            >
+              Réglages
+            </a>
+          </nav>
         </div>
-        <Button variant="ghost" size="sm" onClick={signOut}>
-          Déconnexion
-        </Button>
+        <div className="flex items-center gap-3 text-sm">
+          <span aria-label="État de la connexion temps réel">{CONNECTION_LABELS[connection]}</span>
+          <Button variant="ghost" size="sm" onClick={signOut}>
+            Déconnexion
+          </Button>
+        </div>
       </header>
-      <main className="mx-auto max-w-4xl px-4 py-8">
-        <h1 className="text-lg font-semibold">Projets</h1>
-        <p className="mt-2 text-text-muted">
-          La liste des projets sera affichée ici. Les événements du cœur sont déjà actifs.
-        </p>
-        <div className="mt-6 flex flex-wrap items-center gap-6 rounded-panel border border-border bg-bg-surface p-4 text-sm">
-          <span>{CONNECTION_LABELS[connection]}</span>
-          <span aria-label="Projets suivis en direct">
-            {liveStatuses.length} projet{liveStatuses.length > 1 ? 's' : ''} suivi
-            {liveStatuses.length > 1 ? 's' : ''}
-          </span>
-          {liveStatuses.length > 0 && <StatusBadge status={liveStatuses[0] ?? 'stopped'} />}
-        </div>
+      <main id="main-content" className="mx-auto max-w-5xl px-4 py-8">
+        {route.name === 'home' && <Home onNavigate={navigate} />}
+        {route.name === 'settings' && <Settings onNavigate={navigate} />}
+        {route.name === 'project' && (
+          <ProjectPage
+            projectId={route.id}
+            tab={route.tab}
+            onNavigate={navigate}
+            onTabChange={(tab) => navigate(`/p/${encodeURIComponent(route.id)}/${tab}`)}
+          />
+        )}
       </main>
     </div>
   );

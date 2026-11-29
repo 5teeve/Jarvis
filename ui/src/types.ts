@@ -41,7 +41,7 @@ export interface UpdateProjectInput {
 
 export interface LogLine {
   seq: number;
-  time?: string;
+  time: string;
   stream: string;
   text: string;
 }
