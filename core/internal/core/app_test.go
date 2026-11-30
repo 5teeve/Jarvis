@@ -327,3 +327,50 @@ func TestListDirectories(t *testing.T) {
 		t.Fatalf("entry path=%q", got.Entries[1].Path)
 	}
 }
+
+func TestListDirectoriesErrors(t *testing.T) {
+	app, srv := newServer(t)
+	token := app.Token()
+	root := t.TempDir()
+	file := filepath.Join(root, "file.txt")
+	if err := os.WriteFile(file, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	res := do(t, http.MethodGet, srv.URL+"/api/fs/directories?path="+url.QueryEscape(filepath.Join(root, "missing")), token, nil)
+	if res.StatusCode != 404 {
+		t.Fatalf("missing %d %s", res.StatusCode, res.Body)
+	}
+
+	res = do(t, http.MethodGet, srv.URL+"/api/fs/directories?path="+url.QueryEscape(file), token, nil)
+	if res.StatusCode != 400 {
+		t.Fatalf("file %d %s", res.StatusCode, res.Body)
+	}
+}
+
+func TestListDirectoriesDefaultHome(t *testing.T) {
+	app, srv := newServer(t)
+	token := app.Token()
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		t.Skip("home indisponible")
+	}
+
+	res := do(t, http.MethodGet, srv.URL+"/api/fs/directories", token, nil)
+	if res.StatusCode != 200 {
+		t.Fatalf("status %d %s", res.StatusCode, res.Body)
+	}
+	var got struct{ Path string `json:"path"` }
+	decode(t, res, &got)
+	if got.Path != filepath.Clean(home) {
+		t.Fatalf("path=%q home=%q", got.Path, home)
+	}
+}
+
+func TestListDirectoriesRequiresAuth(t *testing.T) {
+	_, srv := newServer(t)
+	res := do(t, http.MethodGet, srv.URL+"/api/fs/directories", "", nil)
+	if res.StatusCode != 401 {
+		t.Fatalf("status %d", res.StatusCode)
+	}
+}
