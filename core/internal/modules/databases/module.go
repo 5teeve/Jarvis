@@ -17,6 +17,8 @@ const ID = "databases"
 
 var _ module.Module = (*Module)(nil)
 
+var errConfirmationMismatch = fail.New(http.StatusBadRequest, "confirmation_mismatch", "Le nom saisi ne correspond pas à la base de données.")
+
 // Module keeps only the host: a restore can reopen the shared database, so a
 // *sql.DB handle must never be cached here.
 type Module struct {
@@ -51,6 +53,10 @@ func (m *Module) Mount(mux *http.ServeMux) {
 	mux.HandleFunc("GET /connections/{id}", m.handleGetConnection)
 	mux.HandleFunc("PATCH /connections/{id}", m.handleUpdateConnection)
 	mux.HandleFunc("DELETE /connections/{id}", m.handleDeleteConnection)
+	mux.HandleFunc("POST /connections/{id}/test", m.handleTestConnection)
+	mux.HandleFunc("GET /connections/{id}/databases", m.handleListDatabases)
+	mux.HandleFunc("POST /connections/{id}/databases", m.handleCreateDatabase)
+	mux.HandleFunc("DELETE /connections/{id}/databases/{name}", m.handleDropDatabase)
 	mux.HandleFunc("POST /connections/{id}/projects/{projectId}", m.handleLinkProject)
 	mux.HandleFunc("DELETE /connections/{id}/projects/{projectId}", m.handleUnlinkProject)
 }
@@ -107,6 +113,78 @@ func (m *Module) handleDeleteConnection(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (m *Module) handleTestConnection(w http.ResponseWriter, r *http.Request) {
+	c, err := getConnection(r.Context(), m.host, r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if err := pingConnection(r.Context(), c); err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (m *Module) handleListDatabases(w http.ResponseWriter, r *http.Request) {
+	c, err := getConnection(r.Context(), m.host, r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	databases, err := listDatabases(r.Context(), c)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"databases": databases})
+}
+
+func (m *Module) handleCreateDatabase(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Name string `json:"name"`
+	}
+	if err := decode(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	c, err := getConnection(r.Context(), m.host, r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if err := createDatabase(r.Context(), c, in.Name); err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]bool{"ok": true})
+}
+
+func (m *Module) handleDropDatabase(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		ConfirmName string `json:"confirmName"`
+	}
+	if err := decode(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	name := r.PathValue("name")
+	if in.ConfirmName != name {
+		writeErr(w, errConfirmationMismatch)
+		return
+	}
+	c, err := getConnection(r.Context(), m.host, r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if err := dropDatabase(r.Context(), c, name); err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func (m *Module) handleLinkProject(w http.ResponseWriter, r *http.Request) {
