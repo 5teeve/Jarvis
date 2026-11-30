@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -280,4 +281,138 @@ func trim(b []byte) []byte {
 		return b[:80]
 	}
 	return b
+}
+
+func TestListDirectories(t *testing.T) {
+	app, srv := newServer(t)
+	token := app.Token()
+
+	root := t.TempDir()
+	sub := filepath.Join(root, "Sub")
+	hidden := filepath.Join(root, ".hidden")
+	file := filepath.Join(root, "file.txt")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(hidden, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	res := do(t, http.MethodGet, srv.URL+"/api/fs/directories?path="+url.QueryEscape(root), token, nil)
+	if res.StatusCode != 200 {
+		t.Fatalf("status %d %s", res.StatusCode, res.Body)
+	}
+	var got struct {
+		Path    string                        `json:"path"`
+		Parent  *string                       `json:"parent"`
+		Entries []struct{ Name, Path string } `json:"entries"`
+	}
+	decode(t, res, &got)
+	if got.Path != root {
+		t.Fatalf("path=%q", got.Path)
+	}
+	if got.Parent == nil || *got.Parent != filepath.Dir(root) {
+		t.Fatalf("parent=%v", got.Parent)
+	}
+	if len(got.Entries) != 2 {
+		t.Fatalf("entries=%+v", got.Entries)
+	}
+	if got.Entries[0].Name != ".hidden" || got.Entries[1].Name != "Sub" {
+		t.Fatalf("entries=%+v", got.Entries)
+	}
+	if got.Entries[1].Path != sub {
+		t.Fatalf("entry path=%q", got.Entries[1].Path)
+	}
+}
+
+func TestListDirectoriesErrors(t *testing.T) {
+	app, srv := newServer(t)
+	token := app.Token()
+	root := t.TempDir()
+	file := filepath.Join(root, "file.txt")
+	if err := os.WriteFile(file, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	res := do(t, http.MethodGet, srv.URL+"/api/fs/directories?path="+url.QueryEscape(filepath.Join(root, "missing")), token, nil)
+	if res.StatusCode != 404 {
+		t.Fatalf("missing %d %s", res.StatusCode, res.Body)
+	}
+
+	res = do(t, http.MethodGet, srv.URL+"/api/fs/directories?path="+url.QueryEscape(file), token, nil)
+	if res.StatusCode != 400 {
+		t.Fatalf("file %d %s", res.StatusCode, res.Body)
+	}
+}
+
+func TestListDirectoriesRootHasNoParent(t *testing.T) {
+	app, srv := newServer(t)
+	token := app.Token()
+	root := string(os.PathSeparator)
+
+	res := do(t, http.MethodGet, srv.URL+"/api/fs/directories?path="+url.QueryEscape(root), token, nil)
+	if res.StatusCode != 200 {
+		t.Fatalf("status %d %s", res.StatusCode, res.Body)
+	}
+	var got struct {
+		Path   string  `json:"path"`
+		Parent *string `json:"parent"`
+	}
+	decode(t, res, &got)
+	if got.Path != root {
+		t.Fatalf("path=%q", got.Path)
+	}
+	if got.Parent != nil {
+		t.Fatalf("parent=%v", got.Parent)
+	}
+}
+
+func TestListDirectoriesForbidden(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignore les permissions")
+	}
+	app, srv := newServer(t)
+	token := app.Token()
+	locked := filepath.Join(t.TempDir(), "locked")
+	if err := os.Mkdir(locked, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+
+	res := do(t, http.MethodGet, srv.URL+"/api/fs/directories?path="+url.QueryEscape(locked), token, nil)
+	if res.StatusCode != 403 {
+		t.Fatalf("status %d %s", res.StatusCode, res.Body)
+	}
+}
+
+func TestListDirectoriesDefaultHome(t *testing.T) {
+	app, srv := newServer(t)
+	token := app.Token()
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		t.Skip("home indisponible")
+	}
+
+	res := do(t, http.MethodGet, srv.URL+"/api/fs/directories", token, nil)
+	if res.StatusCode != 200 {
+		t.Fatalf("status %d %s", res.StatusCode, res.Body)
+	}
+	var got struct {
+		Path string `json:"path"`
+	}
+	decode(t, res, &got)
+	if got.Path != filepath.Clean(home) {
+		t.Fatalf("path=%q home=%q", got.Path, home)
+	}
+}
+
+func TestListDirectoriesRequiresAuth(t *testing.T) {
+	_, srv := newServer(t)
+	res := do(t, http.MethodGet, srv.URL+"/api/fs/directories", "", nil)
+	if res.StatusCode != 401 {
+		t.Fatalf("status %d", res.StatusCode)
+	}
 }

@@ -25,11 +25,25 @@ import (
 	"jarvis.local/core/internal/web"
 )
 
+// DirectoryEntry represents a single directory entry in a listing.
+type DirectoryEntry struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
+}
+
+// DirectoryListing is the response shape for GET /api/fs/directories.
+type DirectoryListing struct {
+	Path    string           `json:"path"`
+	Parent  *string          `json:"parent"`
+	Entries []DirectoryEntry `json:"entries"`
+}
+
 // Service is what the HTTP layer needs from the core. The process supervisor
 // stays behind it.
 type Service interface {
 	List(ctx context.Context) ([]project.View, error)
 	Get(ctx context.Context, id string) (project.View, error)
+	ListDirectories(ctx context.Context, path string) (DirectoryListing, error)
 	Create(ctx context.Context, req project.CreateRequest) (project.View, error)
 	Update(ctx context.Context, id string, req project.UpdateRequest) (project.View, error)
 	Delete(ctx context.Context, id string) error
@@ -76,6 +90,7 @@ func New(d Deps) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", h.health)
 	mux.HandleFunc("GET /api/info", h.wrap(h.info))
+	mux.HandleFunc("GET /api/fs/directories", h.wrap(h.listDirectories))
 	mux.HandleFunc("GET /api/tls/root", h.wrap(h.rootCA))
 	mux.HandleFunc("GET /api/projects", h.wrap(h.list))
 	mux.HandleFunc("POST /api/projects", h.wrap(h.create))
@@ -516,6 +531,15 @@ func (h *handler) wrapHandler(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func (h *handler) listDirectories(w http.ResponseWriter, r *http.Request) {
+	listing, err := h.d.Svc.ListDirectories(r.Context(), r.URL.Query().Get("path"))
+	if err != nil {
+		h.writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, listing)
 }
 
 func (h *handler) writeErr(w http.ResponseWriter, err error) {

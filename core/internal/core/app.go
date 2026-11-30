@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -232,6 +233,75 @@ func (a *App) List(ctx context.Context) ([]project.View, error) {
 		out = append(out, a.sup.View(p))
 	}
 	return out, nil
+}
+
+// ListDirectories implements api.Service.
+func (a *App) ListDirectories(ctx context.Context, path string) (api.DirectoryListing, error) {
+	_ = ctx
+	if strings.TrimSpace(path) == "" {
+		home, err := os.UserHomeDir()
+		if err != nil || strings.TrimSpace(home) == "" {
+			path = string(os.PathSeparator)
+		} else {
+			path = home
+		}
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return api.DirectoryListing{}, fail.New(httpStatusBadRequest, "dir_invalid", "Le chemin indiqué est invalide.")
+	}
+	abs = filepath.Clean(abs)
+	info, err := os.Stat(abs)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return api.DirectoryListing{}, fail.New(httpStatusNotFound, "dir_missing", "Le dossier demandé est introuvable.")
+		}
+		if errors.Is(err, fs.ErrPermission) {
+			return api.DirectoryListing{}, fail.New(httpStatusForbidden, "dir_forbidden", "Accès au dossier refusé.")
+		}
+		return api.DirectoryListing{}, fail.New(httpStatusBadRequest, "dir_invalid", "Le chemin indiqué est invalide.")
+	}
+	if !info.IsDir() {
+		return api.DirectoryListing{}, fail.New(httpStatusBadRequest, "dir_not_directory", "Le chemin indiqué n'est pas un dossier.")
+	}
+	raw, err := os.ReadDir(abs)
+	if err != nil {
+		if errors.Is(err, fs.ErrPermission) {
+			return api.DirectoryListing{}, fail.New(httpStatusForbidden, "dir_forbidden", "Accès au dossier refusé.")
+		}
+		return api.DirectoryListing{}, fail.New(httpStatusBadRequest, "dir_unreadable", "Le dossier ne peut pas être lu.")
+	}
+	entries := make([]api.DirectoryEntry, 0, len(raw))
+	for _, entry := range raw {
+		name := entry.Name()
+		if name == "." || name == ".." {
+			continue
+		}
+		full := filepath.Join(abs, name)
+		isDir := entry.IsDir()
+		if !isDir && entry.Type()&fs.ModeSymlink != 0 {
+			if st, statErr := os.Stat(full); statErr == nil && st.IsDir() {
+				isDir = true
+			}
+		}
+		if !isDir {
+			continue
+		}
+		entries = append(entries, api.DirectoryEntry{Name: name, Path: full})
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		li := strings.ToLower(entries[i].Name)
+		lj := strings.ToLower(entries[j].Name)
+		if li == lj {
+			return entries[i].Name < entries[j].Name
+		}
+		return li < lj
+	})
+	var parent *string
+	if dir := filepath.Dir(abs); dir != abs {
+		parent = &dir
+	}
+	return api.DirectoryListing{Path: abs, Parent: parent, Entries: entries}, nil
 }
 
 // Get implements api.Service.
@@ -839,6 +909,7 @@ func (r *removeOnClose) Close() error {
 const (
 	httpStatusBadRequest = 400
 	httpStatusNotFound   = 404
+	httpStatusForbidden  = 403
 	httpStatusConflict   = 409
 	httpStatusInternal   = 500
 )
