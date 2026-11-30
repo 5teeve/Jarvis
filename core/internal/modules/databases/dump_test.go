@@ -473,3 +473,87 @@ func TestExportRoute(t *testing.T) {
 		t.Fatalf("base inconnue = %d : %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestBigintRoundTripThroughJSON(t *testing.T) {
+	ctx := context.Background()
+	c := Connection{Engine: EngineSQLite, Path: t.TempDir()}
+	if err := createDatabase(ctx, c, "app"); err != nil {
+		t.Fatal(err)
+	}
+	execTestSQL(t, c, "app", `CREATE TABLE nums (id INTEGER PRIMARY KEY, n BIGINT NOT NULL)`)
+	const big = int64(9007199254740993)
+	const max = int64(9223372036854775807)
+	execTestSQL(t, c, "app", `INSERT INTO nums(id,n) VALUES(1,?),(2,?)`, big, max)
+
+	dump, err := exportDump(ctx, c, "app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(dump)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "dump.json")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := readDumpFile(path)
+	if err != nil {
+		t.Fatalf("readDumpFile: %v", err)
+	}
+
+	target := Connection{Engine: EngineSQLite, Path: t.TempDir()}
+	if err := applyDump(ctx, target, decoded, "copy", "create", ""); err != nil {
+		t.Fatalf("applyDump: %v", err)
+	}
+	got, err := exportDump(ctx, target, "copy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := got.Tables[0].Rows
+	if len(rows) != 2 {
+		t.Fatalf("rows = %d", len(rows))
+	}
+	if rows[0][1].(int64) != big || rows[1][1].(int64) != max {
+		t.Fatalf("bigint corrompu: %#v", rows)
+	}
+}
+
+func TestApplyOverwriteRejectsDuplicatePKBeforeDrop(t *testing.T) {
+	ctx := context.Background()
+	c := Connection{Engine: EngineSQLite, Path: t.TempDir()}
+	if err := createDatabase(ctx, c, "app"); err != nil {
+		t.Fatal(err)
+	}
+	execTestSQL(t, c, "app", `CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT)`)
+	execTestSQL(t, c, "app", `INSERT INTO items(id,name) VALUES(1,'original')`)
+
+	bad := Dump{
+		Format: DumpFormat,
+		Source: DumpSource{Engine: EngineSQLite, Database: "app"},
+		Tables: []DumpTable{{
+			Name: "items",
+			Columns: []DumpColumn{
+				{Name: "id", Type: "int", PrimaryKey: true},
+				{Name: "name", Type: "text", Nullable: true},
+			},
+			Rows: [][]any{{int64(1), "a"}, {int64(1), "b"}},
+		}},
+	}
+	if err := applyDump(ctx, c, bad, "app", "overwrite", "app"); err == nil {
+		t.Fatal("duplicate PK accepté")
+	}
+
+	db2, err := openEngineDB(ctx, c, "app", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	var name string
+	if err := db2.QueryRowContext(ctx, `SELECT name FROM items WHERE id=1`).Scan(&name); err != nil {
+		t.Fatalf("données perdues: %v", err)
+	}
+	if name != "original" {
+		t.Fatalf("name = %q", name)
+	}
+}

@@ -27,6 +27,7 @@ const uploadTTL = 24 * time.Hour
 // uploadSessions is deliberately package-level: the session helpers are free
 // functions shared by the routes and by Module.Stop.
 var uploadSessions sync.Map // map[string]uploadSession
+var uploadLocks sync.Map    // map[string]*sync.Mutex
 
 var uploadSessionID = regexp.MustCompile(`^[A-Za-z0-9_-]{8,64}$`)
 
@@ -78,19 +79,25 @@ func (m *Module) handleImportUpload(w http.ResponseWriter, r *http.Request) {
 	}
 
 	cleanupUploads(m.host, time.Now(), uploadTTL)
+	lock := sessionLock(id)
+	lock.Lock()
 	s, ok := findUploadSession(m.host, id)
 	if !ok {
 		s, err = newUploadSessionWithID(m.host, id)
 		if err != nil {
+			lock.Unlock()
 			writeErr(w, err)
 			return
 		}
 	}
 	if err := appendChunk(m.host, &s, chunk); err != nil {
+		lock.Unlock()
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]int64{"size": s.Size})
+	size := s.Size
+	lock.Unlock()
+	writeJSON(w, http.StatusOK, map[string]int64{"size": size})
 }
 
 func (m *Module) handleImportApply(w http.ResponseWriter, r *http.Request) {
@@ -116,26 +123,33 @@ func (m *Module) handleImportApply(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, errInvalidUploadSession)
 		return
 	}
+	lock := sessionLock(id)
+	lock.Lock()
 	s, ok := findUploadSession(m.host, id)
 	if !ok {
+		lock.Unlock()
 		writeErr(w, errUploadSessionMissing)
 		return
 	}
 	c, err := getConnection(r.Context(), m.host, r.PathValue("id"))
 	if err != nil {
+		lock.Unlock()
 		writeErr(w, err)
 		return
 	}
 	dump, err := readDumpFile(s.Path)
 	if err != nil {
+		lock.Unlock()
 		writeErr(w, err)
 		return
 	}
 	if err := applyDump(r.Context(), c, dump, target, in.Mode, in.ConfirmName); err != nil {
+		lock.Unlock()
 		writeErr(w, err)
 		return
 	}
 	removeUploadSession(m.host, id)
+	lock.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "database": target})
 }
 
@@ -230,6 +244,11 @@ func uploadExpired(s uploadSession, now time.Time, ttl time.Duration) bool {
 	return !now.Before(deadline)
 }
 
+func sessionLock(id string) *sync.Mutex {
+	v, _ := uploadLocks.LoadOrStore(id, &sync.Mutex{})
+	return v.(*sync.Mutex)
+}
+
 func removeUploadSession(host module.Host, id string) {
 	if value, ok := uploadSessions.LoadAndDelete(id); ok {
 		_ = os.Remove(value.(uploadSession).Path)
@@ -251,6 +270,7 @@ func readDumpFile(path string) (Dump, error) {
 	}
 	defer f.Close()
 	dec := json.NewDecoder(io.LimitReader(f, MaxDumpBytes+1))
+	dec.UseNumber()
 	var dump Dump
 	if err := dec.Decode(&dump); err != nil {
 		return Dump{}, errBadDumpFile

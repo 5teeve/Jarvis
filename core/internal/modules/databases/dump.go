@@ -533,6 +533,16 @@ func validateDump(engine Engine, dump Dump) error {
 			}
 			seenColumns[key] = struct{}{}
 		}
+		pkIdxs := make([]int, 0, len(table.Columns))
+		for i, col := range table.Columns {
+			if col.PrimaryKey {
+				if engine == EngineMySQL && (col.Type == "text" || col.Type == "blob") {
+					return fail.New(http.StatusBadRequest, "unsupported_primary_key", "Une clé primaire texte ou binaire n'est pas prise en charge pour MySQL dans ce format.")
+				}
+				pkIdxs = append(pkIdxs, i)
+			}
+		}
+		seenPK := map[string]struct{}{}
 		for _, row := range table.Rows {
 			if len(row) > MaxRowsPerBatch {
 				return errDumpBatchTooLarge
@@ -543,8 +553,32 @@ func validateDump(engine Engine, dump Dump) error {
 			// Convert every value now, before applyDump can drop the target:
 			// an invalid base64 blob or an unparsable number must refuse the
 			// whole dump while the existing database is still intact.
-			if _, err := dumpRowValues(table.Columns, row); err != nil {
+			values, err := dumpRowValues(table.Columns, row)
+			if err != nil {
 				return err
+			}
+			for i, col := range table.Columns {
+				if !col.Nullable && values[i] == nil {
+					return errInvalidDumpValue
+				}
+			}
+			if len(pkIdxs) > 0 {
+				keyParts := make([]string, 0, len(pkIdxs))
+				for _, idx := range pkIdxs {
+					if values[idx] == nil {
+						return errInvalidDumpValue
+					}
+					b, err := json.Marshal(values[idx])
+					if err != nil {
+						return errInvalidDumpValue
+					}
+					keyParts = append(keyParts, string(b))
+				}
+				key := strings.Join(keyParts, "\x00")
+				if _, exists := seenPK[key]; exists {
+					return errInvalidDumpValue
+				}
+				seenPK[key] = struct{}{}
 			}
 		}
 	}
