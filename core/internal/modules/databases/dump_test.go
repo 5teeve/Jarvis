@@ -260,6 +260,34 @@ func TestImportOverwriteRequiresConfirmName(t *testing.T) {
 	}
 }
 
+func TestImportOverwriteRefusesInvalidValueBeforeDropping(t *testing.T) {
+	ctx := context.Background()
+	c := Connection{Engine: EngineSQLite, Path: t.TempDir()}
+	if err := createDatabase(ctx, c, "app"); err != nil {
+		t.Fatal(err)
+	}
+	execTestSQL(t, c, "app", `CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)`)
+	execTestSQL(t, c, "app", `INSERT INTO users (id, name) VALUES (1, 'original')`)
+
+	// The row is structurally valid but its blob is not base64. Overwrite
+	// confirmation is correct, yet the target must not be dropped.
+	d := Dump{Format: DumpFormat, Tables: []DumpTable{{
+		Name: "users",
+		Columns: []DumpColumn{
+			{Name: "id", Type: "int", PrimaryKey: true},
+			{Name: "data", Type: "blob", Nullable: true},
+		},
+		Rows: [][]any{{int64(2), "%%%pas-du-base64%%%"}},
+	}}}
+	if err := applyDump(ctx, c, d, "app", "overwrite", "app"); err == nil {
+		t.Fatal("valeur invalide acceptée en écrasement")
+	}
+	rows := queryTestRows(t, c, "app", `SELECT id, name FROM users`)
+	if len(rows) != 1 || rows[0][1] != "original" {
+		t.Fatalf("données perdues malgré le refus : %#v", rows)
+	}
+}
+
 func TestApplyRefusesOversizedDump(t *testing.T) {
 	ctx := context.Background()
 	// A batch never carries more than MaxRowsPerBatch values in memory: a

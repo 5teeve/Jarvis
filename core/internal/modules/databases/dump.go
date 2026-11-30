@@ -540,6 +540,12 @@ func validateDump(engine Engine, dump Dump) error {
 			if len(row) != len(table.Columns) {
 				return errInvalidDumpColumn
 			}
+			// Convert every value now, before applyDump can drop the target:
+			// an invalid base64 blob or an unparsable number must refuse the
+			// whole dump while the existing database is still intact.
+			if _, err := dumpRowValues(table.Columns, row); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
