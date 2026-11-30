@@ -71,11 +71,11 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   const current = getToken();
   if (current) headers.set('Authorization', `Bearer ${current}`);
-  if (init.body !== undefined) headers.set('Content-Type', 'application/json');
+  if (typeof init.body === 'string') headers.set('Content-Type', 'application/json');
 
   let response: Response;
   try {
