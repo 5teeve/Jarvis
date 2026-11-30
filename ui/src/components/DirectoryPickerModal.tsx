@@ -29,33 +29,45 @@ export function DirectoryPickerModal({ open, onOpenChange, initialPath, onSelect
   const [error, setError] = useState<string | undefined>();
   const requestId = useRef(0);
 
-  const load = async (path?: string) => {
+  const load = async (path?: string, fallbacks: (string | undefined)[] = []) => {
+    const id = ++requestId.current;
     setLoading(true);
     setError(undefined);
-    const id = ++requestId.current;
     try {
       const listing = await api.listDirectories(path);
-      if (id === requestId.current) {
-        setCurrentPath(listing.path);
-        setParent(listing.parent);
-        setEntries(listing.entries);
-        writeLastProjectDir(listing.path);
-      }
+      if (id !== requestId.current) return;
+      setCurrentPath(listing.path);
+      setParent(listing.parent);
+      setEntries(listing.entries);
     } catch (cause: unknown) {
-      if (id === requestId.current) {
-        setError(errorMessage(cause));
+      if (id !== requestId.current) return;
+      if (fallbacks.length > 0) {
+        await load(fallbacks[0], fallbacks.slice(1));
+        return;
       }
+      // A failed path must never stay confirmable as the selected directory.
+      setCurrentPath('');
+      setParent(null);
+      setEntries([]);
+      setError(errorMessage(cause));
     } finally {
-      if (id === requestId.current) {
-        setLoading(false);
-      }
+      if (id === requestId.current) setLoading(false);
     }
   };
 
   useEffect(() => {
-    if (!open) return;
-    const start = initialPath?.trim() || readLastProjectDir() || undefined;
-    void load(start);
+    if (!open) {
+      requestId.current += 1; // Ignore in-flight loads after closing.
+      return;
+    }
+    // Ruling followed: spec wins over the plan skeleton — stored path, field, then API home.
+    const stored = readLastProjectDir()?.trim();
+    const field = initialPath?.trim();
+    const starts: (string | undefined)[] = [
+      ...new Set([stored, field].filter((path): path is string => Boolean(path))),
+      undefined,
+    ];
+    void load(starts[0], starts.slice(1));
   }, [open, initialPath]);
 
   return (
@@ -88,7 +100,12 @@ export function DirectoryPickerModal({ open, onOpenChange, initialPath, onSelect
           </Button>
           <p className="min-w-0 truncate font-mono text-sm text-text-muted" title={currentPath}>{currentPath || '…'}</p>
         </div>
-        {error && <p role="alert" className="text-sm">{error}</p>}
+        {error && (
+          <div className="flex items-center gap-2">
+            <p role="alert" className="text-sm">{error}</p>
+            <Button size="sm" variant="secondary" disabled={loading} onClick={() => void load()}>Revenir à l'accueil</Button>
+          </div>
+        )}
         <div className="max-h-72 overflow-auto rounded-control border border-border">
           {loading ? (
             <p className="p-3 text-sm text-text-muted" role="status">Chargement…</p>
