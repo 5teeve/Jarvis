@@ -212,6 +212,42 @@ func TestConnectorSelection(t *testing.T) {
 	if _, err := newConnector(Connection{Engine: EngineSQLite, Path: dir}, "", false); err == nil {
 		t.Fatal("une base SQLite vide doit être refusée")
 	}
+	if _, err := newConnector(Connection{Engine: EngineSQLite, Path: dir}, "../x", false); err == nil {
+		t.Fatal("un nom SQLite invalide doit être refusé par newConnector")
+	}
+}
+
+func TestPingUsesAdminTarget(t *testing.T) {
+	original := makeConnector
+	t.Cleanup(func() { makeConnector = original })
+
+	type call struct {
+		database string
+		admin    bool
+	}
+	var calls []call
+	makeConnector = func(c Connection, database string, admin bool) (driver.Connector, error) {
+		calls = append(calls, call{database: database, admin: admin})
+		return stubConnector{}, nil
+	}
+
+	ctx := context.Background()
+	// A default database is set on purpose: the test endpoint must still
+	// probe the administration target, not the data target.
+	mysql := Connection{Engine: EngineMySQL, Host: "127.0.0.1", Port: 3306, Database: "app"}
+	_ = pingConnection(ctx, mysql)
+	pg := Connection{Engine: EnginePostgres, Host: "127.0.0.1", Port: 5432, Database: "app"}
+	_ = pingConnection(ctx, pg)
+
+	if len(calls) != 2 {
+		t.Fatalf("appels makeConnector = %d, voulu 2", len(calls))
+	}
+	if calls[0].database != "" || !calls[0].admin {
+		t.Fatalf("cible d'administration MySQL inattendue : %+v", calls[0])
+	}
+	if calls[1].database != "postgres" || !calls[1].admin {
+		t.Fatalf("cible d'administration PostgreSQL inattendue : %+v", calls[1])
+	}
 }
 
 func TestDropSystemDatabaseRejected(t *testing.T) {
@@ -315,6 +351,10 @@ func TestDatabaseRoutes(t *testing.T) {
 	rec = call(http.MethodDelete, "/connections/"+c.ID+"/databases/app", `{"confirmName":"autre"}`)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("confirmation erronée acceptée = %d : %s", rec.Code, rec.Body.String())
+	}
+	rec = call(http.MethodDelete, "/connections/inconnu/databases/app", `{"confirmName":"autre"}`)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("connexion inconnue avant confirmation = %d : %s", rec.Code, rec.Body.String())
 	}
 	rec = call(http.MethodDelete, "/connections/"+c.ID+"/databases/app", `{"confirmName":"app"}`)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"ok":true`) {

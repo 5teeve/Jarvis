@@ -124,8 +124,8 @@ func newConnector(c Connection, database string, admin bool) (driver.Connector, 
 	}
 	switch c.Engine {
 	case EngineSQLite:
-		if database == "" {
-			return nil, errInvalidDatabaseName
+		if err := validateDatabaseName(database); err != nil {
+			return nil, err
 		}
 		dsn := "file:" + filepath.Join(c.Path, database+".db") + "?_pragma=busy_timeout(5000)"
 		return sqlite.NewConnector(dsn)
@@ -161,11 +161,10 @@ func pingConnection(ctx context.Context, c Connection) error {
 	if c.Engine == EngineSQLite {
 		return requireSQLiteDir(c.Path)
 	}
-	database, admin := c.Database, false
-	if database == "" {
-		admin = true
-	}
-	db, err := openEngineDB(ctx, c, database, admin)
+	// The test endpoint probes the administration target, never the optional
+	// default database: MySQL connects with no database selected, PostgreSQL
+	// connects to the postgres maintenance database.
+	db, err := openEngineDB(ctx, c, "", true)
 	if err != nil {
 		return err
 	}

@@ -171,13 +171,13 @@ func (m *Module) handleDropDatabase(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := r.PathValue("name")
-	if in.ConfirmName != name {
-		writeErr(w, errConfirmationMismatch)
-		return
-	}
 	c, err := getConnection(r.Context(), m.host, r.PathValue("id"))
 	if err != nil {
 		writeErr(w, err)
+		return
+	}
+	if in.ConfirmName != name {
+		writeErr(w, errConfirmationMismatch)
 		return
 	}
 	if err := dropDatabase(r.Context(), c, name); err != nil {
