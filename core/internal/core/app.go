@@ -234,6 +234,11 @@ func (a *App) List(ctx context.Context) ([]project.View, error) {
 	return out, nil
 }
 
+// ListDirectories implements api.Service.
+func (a *App) ListDirectories(ctx context.Context, path string) (api.DirectoryListing, error) {
+	return api.DirectoryListing{}, fail.New(httpStatusBadRequest, "not_implemented", "Non implémenté.")
+}
+
 // Get implements api.Service.
 func (a *App) Get(ctx context.Context, id string) (project.View, error) {
 	if err := checkID(id); err != nil {
