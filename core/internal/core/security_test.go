@@ -16,7 +16,7 @@ func TestRESTTokenOnlyInAuthorizationHeader(t *testing.T) {
 	app, srv := newServer(t)
 	token := app.Token()
 
-	for _, path := range []string{"/api/projects", "/api/modules/hello/ping"} {
+	for _, path := range []string{"/api/projects", "/api/modules/hello/ping", "/api/modules/databases/connections"} {
 		res := do(t, http.MethodGet, srv.URL+path+"?token="+token, "", nil)
 		if res.StatusCode != 401 {
 			t.Fatalf("%s avec ?token= : %d %s", path, res.StatusCode, res.Body)
@@ -25,6 +25,37 @@ func TestRESTTokenOnlyInAuthorizationHeader(t *testing.T) {
 		if res.StatusCode != 200 {
 			t.Fatalf("%s avec Bearer : %d %s", path, res.StatusCode, res.Body)
 		}
+	}
+}
+
+func TestModuleRoutesBearerOnly(t *testing.T) {
+	app, srv := newServer(t)
+	token := app.Token()
+	path := srv.URL + "/api/modules/databases/connections"
+
+	res := do(t, http.MethodGet, path+"?token="+token, "", nil)
+	if res.StatusCode != 401 {
+		t.Fatalf("module avec ?token= : %d %s", res.StatusCode, res.Body)
+	}
+	res = do(t, http.MethodGet, path, token, nil)
+	if res.StatusCode != 200 {
+		t.Fatalf("module avec Bearer : %d %s", res.StatusCode, res.Body)
+	}
+	// Le contrat existant du module renvoie un tableau de connexions (et non
+	// un objet enveloppe) ; ce test vérifie l'accès Bearer et l'absence de secret.
+	if got := strings.TrimSpace(string(res.Body)); got != `[]` {
+		t.Fatalf("liste vide inattendue : %s", got)
+	}
+
+	res = do(t, http.MethodPost, path, token, map[string]any{
+		"name": "pg", "engine": "postgres", "host": "127.0.0.1", "port": 5432,
+		"user": "jarvis", "password": "hunter2", "database": "app",
+	})
+	if res.StatusCode != 201 {
+		t.Fatalf("création de connexion : %d %s", res.StatusCode, res.Body)
+	}
+	if strings.Contains(string(res.Body), "hunter2") || strings.Contains(string(res.Body), "password") {
+		t.Fatalf("secret exposé dans la réponse : %s", res.Body)
 	}
 }
 

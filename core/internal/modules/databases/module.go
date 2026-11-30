@@ -44,9 +44,6 @@ func (m *Module) Start(ctx context.Context, host module.Host) error {
 	return nil
 }
 
-// Stop will clean up abandoned import uploads in a later task.
-func (m *Module) Stop(context.Context) error { return nil }
-
 // Mount registers the connection routes under /api/modules/databases/. The
 // core wraps the whole sub-mux with its Bearer token check.
 func (m *Module) Mount(mux *http.ServeMux) {
@@ -59,6 +56,8 @@ func (m *Module) Mount(mux *http.ServeMux) {
 	mux.HandleFunc("GET /connections/{id}/databases", m.handleListDatabases)
 	mux.HandleFunc("POST /connections/{id}/databases", m.handleCreateDatabase)
 	mux.HandleFunc("GET /connections/{id}/databases/{name}/export", m.handleExportDatabase)
+	mux.HandleFunc("POST /connections/{id}/databases/{name}/import/upload", m.handleImportUpload)
+	mux.HandleFunc("POST /connections/{id}/databases/{name}/import/{sessionId}/apply", m.handleImportApply)
 	mux.HandleFunc("DELETE /connections/{id}/databases/{name}", m.handleDropDatabase)
 	mux.HandleFunc("POST /connections/{id}/projects/{projectId}", m.handleLinkProject)
 	mux.HandleFunc("DELETE /connections/{id}/projects/{projectId}", m.handleUnlinkProject)
