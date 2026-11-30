@@ -2,6 +2,7 @@ import { useAuth } from '../auth';
 import { api } from '../api';
 import { errorMessage } from '../helpers';
 import { Button, StatusBadge, useToast } from '../ui';
+import ConnectionsPanel from '../components/ConnectionsPanel';
 
 interface SettingsProps {
   onNavigate: (path: string) => void;
@@ -59,6 +60,8 @@ export default function Settings({ onNavigate }: SettingsProps) {
             <dd className="font-mono">{info?.domainSuffix ? `.${info.domainSuffix}` : '—'}</dd>
           </dl>
         </section>
+
+        <ConnectionsPanel />
 
         <section className="rounded-panel border border-border bg-bg-surface p-4">
           <h2 className="text-md font-semibold">Proxy local</h2>
