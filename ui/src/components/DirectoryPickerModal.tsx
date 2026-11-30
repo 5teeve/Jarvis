@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import { errorMessage } from '../helpers';
 import type { DirectoryEntry } from '../types';
@@ -27,20 +27,28 @@ export function DirectoryPickerModal({ open, onOpenChange, initialPath, onSelect
   const [entries, setEntries] = useState<DirectoryEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | undefined>();
+  const requestId = useRef(0);
 
   const load = async (path?: string) => {
     setLoading(true);
     setError(undefined);
+    const id = ++requestId.current;
     try {
       const listing = await api.listDirectories(path);
-      setCurrentPath(listing.path);
-      setParent(listing.parent);
-      setEntries(listing.entries);
-      writeLastProjectDir(listing.path);
+      if (id === requestId.current) {
+        setCurrentPath(listing.path);
+        setParent(listing.parent);
+        setEntries(listing.entries);
+        writeLastProjectDir(listing.path);
+      }
     } catch (cause: unknown) {
-      setError(errorMessage(cause));
+      if (id === requestId.current) {
+        setError(errorMessage(cause));
+      }
     } finally {
-      setLoading(false);
+      if (id === requestId.current) {
+        setLoading(false);
+      }
     }
   };
 
@@ -93,6 +101,7 @@ export function DirectoryPickerModal({ open, onOpenChange, initialPath, onSelect
                   <button
                     type="button"
                     className="action-motion w-full px-3 py-2 text-left text-sm hover:bg-bg-surface"
+                    disabled={loading}
                     onClick={() => void load(entry.path)}
                   >
                     <span className="font-mono">{entry.name}</span>
