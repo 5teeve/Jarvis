@@ -5,6 +5,7 @@ import { errorMessage } from '../helpers';
 import type { CreateProjectInput, ProjectStatus, ProjectType, ProjectView } from '../types';
 import { Button, Field, Input, Modal, StatusBadge, inputClass, useToast } from '../ui';
 import { useEvents } from '../events';
+import { DirectoryPickerModal, writeLastProjectDir } from '../components/DirectoryPickerModal';
 
 type Action = 'start' | 'stop' | 'restart';
 
@@ -51,6 +52,7 @@ export default function Home({ onNavigate }: HomeProps) {
   const [newDomain, setNewDomain] = useState('');
   const [createError, setCreateError] = useState<string | undefined>();
   const [creating, setCreating] = useState(false);
+  const [dirPickerOpen, setDirPickerOpen] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -283,14 +285,19 @@ export default function Home({ onNavigate }: HomeProps) {
       >
         <form id="create-project-form" onSubmit={(event) => void create(event)} className="flex flex-col gap-3">
           <Field label="Dossier" htmlFor="new-dir" error={createError} required>
-            <Input
-              id="new-dir"
-              value={newDir}
-              onChange={(event) => setNewDir(event.target.value)}
-              placeholder="/chemin/vers/le/projet"
-              className="font-mono"
-              autoFocus
-            />
+            <div className="flex gap-2">
+              <Input
+                id="new-dir"
+                value={newDir}
+                onChange={(event) => setNewDir(event.target.value)}
+                placeholder="/chemin/vers/le/projet"
+                className="font-mono"
+                autoFocus
+              />
+              <Button type="button" variant="secondary" onClick={() => setDirPickerOpen(true)}>
+                Parcourir…
+              </Button>
+            </div>
           </Field>
           <Field label="Nom" htmlFor="new-name" hint="Inféré du dossier si le champ est vide.">
             <Input
@@ -342,6 +349,15 @@ export default function Home({ onNavigate }: HomeProps) {
           </div>
         </form>
       </Modal>
+      <DirectoryPickerModal
+        open={dirPickerOpen}
+        onOpenChange={setDirPickerOpen}
+        initialPath={newDir.trim() || undefined}
+        onSelect={(path) => {
+          setNewDir(path);
+          writeLastProjectDir(path);
+        }}
+      />
     </section>
   );
 }

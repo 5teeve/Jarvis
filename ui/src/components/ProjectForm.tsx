@@ -5,6 +5,7 @@ import { useAuth } from '../auth';
 import { errorMessage, suggestDomain } from '../helpers';
 import type { ProjectType, ProjectView, UpdateProjectInput } from '../types';
 import { Button, Field, Input, Modal, inputClass, useToast } from '../ui';
+import { DirectoryPickerModal, writeLastProjectDir } from './DirectoryPickerModal';
 
 interface EnvRow {
   id: number;
@@ -40,6 +41,7 @@ export default function ProjectForm({ project, onSaved, onDeleted }: ProjectForm
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [deleteError, setDeleteError] = useState<string | undefined>();
   const [deleting, setDeleting] = useState(false);
+  const [dirPickerOpen, setDirPickerOpen] = useState(false);
 
   useEffect(() => {
     setName(project.name);
@@ -160,12 +162,17 @@ export default function ProjectForm({ project, onSaved, onDeleted }: ProjectForm
           </Field>
         </div>
         <Field label="Dossier" htmlFor="config-dir" required>
-          <Input
-            id="config-dir"
-            value={dir}
-            onChange={(event) => setDir(event.target.value)}
-            className="font-mono"
-          />
+          <div className="flex gap-2">
+            <Input
+              id="config-dir"
+              value={dir}
+              onChange={(event) => setDir(event.target.value)}
+              className="font-mono"
+            />
+            <Button type="button" variant="secondary" onClick={() => setDirPickerOpen(true)}>
+              Parcourir…
+            </Button>
+          </div>
         </Field>
         <Field label="Commande" htmlFor="config-command">
           <Input
@@ -316,6 +323,15 @@ export default function ProjectForm({ project, onSaved, onDeleted }: ProjectForm
           </p>
         )}
       </Modal>
+      <DirectoryPickerModal
+        open={dirPickerOpen}
+        onOpenChange={setDirPickerOpen}
+        initialPath={dir.trim() || undefined}
+        onSelect={(path) => {
+          setDir(path);
+          writeLastProjectDir(path);
+        }}
+      />
     </section>
   );
 }
