@@ -306,8 +306,8 @@ func TestListDirectories(t *testing.T) {
 		t.Fatalf("status %d %s", res.StatusCode, res.Body)
 	}
 	var got struct {
-		Path    string  `json:"path"`
-		Parent  *string `json:"parent"`
+		Path    string                        `json:"path"`
+		Parent  *string                       `json:"parent"`
 		Entries []struct{ Name, Path string } `json:"entries"`
 	}
 	decode(t, res, &got)
@@ -348,6 +348,46 @@ func TestListDirectoriesErrors(t *testing.T) {
 	}
 }
 
+func TestListDirectoriesRootHasNoParent(t *testing.T) {
+	app, srv := newServer(t)
+	token := app.Token()
+	root := string(os.PathSeparator)
+
+	res := do(t, http.MethodGet, srv.URL+"/api/fs/directories?path="+url.QueryEscape(root), token, nil)
+	if res.StatusCode != 200 {
+		t.Fatalf("status %d %s", res.StatusCode, res.Body)
+	}
+	var got struct {
+		Path   string  `json:"path"`
+		Parent *string `json:"parent"`
+	}
+	decode(t, res, &got)
+	if got.Path != root {
+		t.Fatalf("path=%q", got.Path)
+	}
+	if got.Parent != nil {
+		t.Fatalf("parent=%v", got.Parent)
+	}
+}
+
+func TestListDirectoriesForbidden(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignore les permissions")
+	}
+	app, srv := newServer(t)
+	token := app.Token()
+	locked := filepath.Join(t.TempDir(), "locked")
+	if err := os.Mkdir(locked, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+
+	res := do(t, http.MethodGet, srv.URL+"/api/fs/directories?path="+url.QueryEscape(locked), token, nil)
+	if res.StatusCode != 403 {
+		t.Fatalf("status %d %s", res.StatusCode, res.Body)
+	}
+}
+
 func TestListDirectoriesDefaultHome(t *testing.T) {
 	app, srv := newServer(t)
 	token := app.Token()
@@ -360,7 +400,9 @@ func TestListDirectoriesDefaultHome(t *testing.T) {
 	if res.StatusCode != 200 {
 		t.Fatalf("status %d %s", res.StatusCode, res.Body)
 	}
-	var got struct{ Path string `json:"path"` }
+	var got struct {
+		Path string `json:"path"`
+	}
 	decode(t, res, &got)
 	if got.Path != filepath.Clean(home) {
 		t.Fatalf("path=%q home=%q", got.Path, home)
