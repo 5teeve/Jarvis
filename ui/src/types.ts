@@ -160,6 +160,17 @@ export type TerminalServerMessage =
   | { type: 'exit'; code: number }
   | { type: 'error'; message: string };
 
+export interface DirectoryEntry {
+  name: string;
+  path: string;
+}
+
+export interface DirectoryListing {
+  path: string;
+  parent: string | null;
+  entries: DirectoryEntry[];
+}
+
 declare global {
   interface Window {
     /** Injected by the Tauri shell; never exposed in a navigation URL. */

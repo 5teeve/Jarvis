@@ -2,6 +2,7 @@ import type {
   ApiErrorBody,
   CoreInfo,
   CreateProjectInput,
+  DirectoryListing,
   Health,
   LogLine,
   ProjectView,
@@ -173,4 +174,8 @@ export const api = {
   info: (): Promise<CoreInfo> => request<CoreInfo>('/info'),
   health: (): Promise<Health> => request<Health>('/health'),
   rootCA: (): Promise<string> => request<string>('/tls/root'),
+  listDirectories: (path?: string): Promise<DirectoryListing> => {
+    const params = path?.trim() ? `?path=${encodeURIComponent(path)}` : '';
+    return request<DirectoryListing>(`/fs/directories${params}`);
+  },
 };
