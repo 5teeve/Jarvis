@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"os"
 
 	"jarvis.local/core/internal/fail"
 	"jarvis.local/core/internal/module"
@@ -56,6 +58,7 @@ func (m *Module) Mount(mux *http.ServeMux) {
 	mux.HandleFunc("POST /connections/{id}/test", m.handleTestConnection)
 	mux.HandleFunc("GET /connections/{id}/databases", m.handleListDatabases)
 	mux.HandleFunc("POST /connections/{id}/databases", m.handleCreateDatabase)
+	mux.HandleFunc("GET /connections/{id}/databases/{name}/export", m.handleExportDatabase)
 	mux.HandleFunc("DELETE /connections/{id}/databases/{name}", m.handleDropDatabase)
 	mux.HandleFunc("POST /connections/{id}/projects/{projectId}", m.handleLinkProject)
 	mux.HandleFunc("DELETE /connections/{id}/projects/{projectId}", m.handleUnlinkProject)
@@ -162,6 +165,59 @@ func (m *Module) handleCreateDatabase(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, map[string]bool{"ok": true})
 }
 
+func (m *Module) handleExportDatabase(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	c, err := getConnection(r.Context(), m.host, r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	dump, err := exportDump(r.Context(), c, name)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+
+	// Serialise to a temp file of the data-dir, then rename: the response can
+	// only start once the whole dump is on disk, never half-written.
+	tmp, err := os.CreateTemp(m.host.DataDir(), "databases-export-*.json")
+	if err != nil {
+		writeErr(w, internalError(err))
+		return
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	enc := json.NewEncoder(tmp)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(dump); err != nil {
+		_ = tmp.Close()
+		writeErr(w, internalError(err))
+		return
+	}
+	if err := tmp.Close(); err != nil {
+		writeErr(w, internalError(err))
+		return
+	}
+	final := tmpName + ".ready"
+	if err := os.Rename(tmpName, final); err != nil {
+		writeErr(w, internalError(err))
+		return
+	}
+	defer os.Remove(final)
+	file, err := os.Open(final)
+	if err != nil {
+		writeErr(w, internalError(err))
+		return
+	}
+	defer file.Close()
+
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`.json"`)
+	if _, err := io.Copy(w, file); err != nil {
+		m.host.Logger().Error("export de base de données interrompu", "err", err)
+	}
+}
+
 func (m *Module) handleDropDatabase(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		ConfirmName string `json:"confirmName"`
@@ -210,6 +266,10 @@ func writeErr(w http.ResponseWriter, err error) {
 		return
 	}
 	writeJSON(w, http.StatusInternalServerError, errBody("internal", "Erreur interne."))
+}
+
+func internalError(err error) error {
+	return fail.Wrap(http.StatusInternalServerError, "internal", "Erreur interne.", err)
 }
 
 func decode(r *http.Request, dst any) error {
