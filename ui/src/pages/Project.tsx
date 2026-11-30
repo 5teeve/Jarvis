@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 
 import { api } from '../api';
+import DatabasesPanel from '../components/DatabasesPanel';
 import LogViewer from '../components/LogViewer';
 import ProjectForm from '../components/ProjectForm';
 import TerminalPane from '../components/TerminalPane';
@@ -10,7 +11,7 @@ import type { ProjectStatus, ProjectView } from '../types';
 import { Button, StatusBadge, Tabs, TabsContent, TabsList, TabsTrigger, useToast } from '../ui';
 
 type Action = 'start' | 'stop' | 'restart';
-type Tab = 'logs' | 'terminal' | 'config';
+type Tab = 'logs' | 'terminal' | 'config' | 'databases';
 
 const ACTION_LABELS: Record<Action, string> = {
   start: 'Démarrer',
@@ -18,7 +19,7 @@ const ACTION_LABELS: Record<Action, string> = {
   restart: 'Redémarrer',
 };
 
-const VALID_TABS = new Set<Tab>(['logs', 'terminal', 'config']);
+const VALID_TABS = new Set<Tab>(['logs', 'terminal', 'config', 'databases']);
 
 function canRun(action: Action, status: ProjectStatus): boolean {
   switch (action) {
@@ -168,6 +169,7 @@ export default function ProjectPage({ projectId, tab, onNavigate, onTabChange }:
         <TabsList aria-label="Sections du projet">
           <TabsTrigger value="logs">Journaux</TabsTrigger>
           <TabsTrigger value="terminal">Terminal</TabsTrigger>
+          <TabsTrigger value="databases">Bases de données</TabsTrigger>
           <TabsTrigger value="config">Configuration</TabsTrigger>
         </TabsList>
         <TabsContent value="logs">
@@ -175,6 +177,9 @@ export default function ProjectPage({ projectId, tab, onNavigate, onTabChange }:
         </TabsContent>
         <TabsContent value="terminal" forceMount className="data-[state=inactive]:hidden">
           <TerminalPane projectId={project.id} active={activeTab === 'terminal'} />
+        </TabsContent>
+        <TabsContent value="databases">
+          <DatabasesPanel projectId={project.id} />
         </TabsContent>
         <TabsContent value="config">
           <ProjectForm
