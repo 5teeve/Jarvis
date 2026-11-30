@@ -19,6 +19,7 @@ import (
 	"jarvis.local/core/internal/config"
 	"jarvis.local/core/internal/core"
 	"jarvis.local/core/internal/module"
+	"jarvis.local/core/internal/modules/databases"
 	"jarvis.local/core/internal/project"
 )
 
@@ -202,7 +203,7 @@ func newServer(t *testing.T) (*core.App, *httptest.Server) {
 	cfg.PortMax = 65000
 	cfg.StopGrace = 400 * time.Millisecond
 	cfg.Proxy = false
-	app, err := core.Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), []module.Module{helloMod{}})
+	app, err := core.Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), []module.Module{helloMod{}, databases.New()})
 	if err != nil {
 		t.Fatal(err)
 	}

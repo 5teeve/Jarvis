@@ -13,6 +13,8 @@ import (
 
 	"jarvis.local/core/internal/config"
 	"jarvis.local/core/internal/core"
+	"jarvis.local/core/internal/module"
+	"jarvis.local/core/internal/modules/databases"
 	"jarvis.local/core/internal/version"
 )
 
@@ -32,7 +34,7 @@ func main() {
 	}
 	// Modules are registered here, not inside the core packages.
 	// Example: app, err := core.Open(cfg, log, []module.Module{hello.New()})
-	app, err := core.Open(cfg, log, nil)
+	app, err := core.Open(cfg, log, []module.Module{databases.New()})
 	if err != nil {
 		log.Error("démarrage", "err", err)
 		os.Exit(1)

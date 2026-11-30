@@ -84,6 +84,69 @@ export interface Health {
   version: string;
 }
 
+export type DatabaseEngine = 'sqlite' | 'mysql' | 'postgres';
+
+export interface DatabaseConnection {
+  id: string;
+  name: string;
+  engine: DatabaseEngine;
+  host: string;
+  port: number;
+  user: string;
+  database: string;
+  path: string;
+  hasPassword: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DatabaseConnectionInput {
+  name: string;
+  engine: DatabaseEngine;
+  host: string;
+  port: number;
+  user: string;
+  password: string;
+  database: string;
+  path: string;
+}
+
+export interface DatabaseInfo {
+  name: string;
+  tables: number;
+}
+
+export interface DumpColumn {
+  name: string;
+  type: string;
+  nullable: boolean;
+  primaryKey: boolean;
+}
+
+export interface DumpTable {
+  name: string;
+  columns: DumpColumn[];
+  rows: unknown[][];
+}
+
+export interface DatabaseDump {
+  format: string;
+  source: {
+    engine: DatabaseEngine;
+    database: string;
+    exportedAt: string;
+  };
+  tables: DumpTable[];
+}
+
+export type ImportMode = 'create' | 'overwrite';
+
+export interface ImportApplyInput {
+  mode: ImportMode;
+  targetName?: string;
+  confirmName?: string;
+}
+
 export interface ApiErrorBody {
   code: string;
   message: string;
