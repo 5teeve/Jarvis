@@ -252,11 +252,11 @@ export default function DatabasesPanel({ projectId }: { projectId: string }) {
       )}
       {loading ? (
         <p className="mt-3 text-sm text-text-muted">Chargement des connexions…</p>
-      ) : connections.length === 0 ? (
+      ) : !loadError && connections.length === 0 ? (
         <p className="mt-3 text-sm text-text-muted">
           Aucune connexion associée à ce projet. Ajoutez-en une depuis les réglages.
         </p>
-      ) : (
+      ) : !loadError ? (
         <>
           <div className="mt-4 flex flex-wrap items-end gap-3">
             <div className="min-w-48 flex-1">
@@ -300,9 +300,9 @@ export default function DatabasesPanel({ projectId }: { projectId: string }) {
               </div>
             </div>
 
-            {databases.length === 0 ? (
+            {!listError && databases.length === 0 ? (
               <p className="mt-3 text-sm text-text-muted">Aucune base sur cette connexion.</p>
-            ) : (
+            ) : !listError ? (
               <ul className="mt-3 flex flex-col gap-2">
                 {databases.map((database) => (
                   <li
@@ -340,10 +340,10 @@ export default function DatabasesPanel({ projectId }: { projectId: string }) {
                   </li>
                 ))}
               </ul>
-            )}
+            ) : null}
           </div>
         </>
-      )}
+      ) : null}
 
       <Modal
         open={createOpen}
